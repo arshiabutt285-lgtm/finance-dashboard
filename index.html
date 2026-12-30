@@ -82,6 +82,14 @@ footer{margin-top:34px;color:#7fa892;font-size:13px;text-align:center}
 <button class="btn ghost" onclick="doForgot()">Forgot password</button>
 <button class="btn ghost" onclick="closeAuth()">Close</button></div>
 </div></div>
+<div class="modal" id="attachModal"><div class="box" style="width:min(560px,94vw)">
+<h2 style="margin-bottom:6px">Receipts / Attachments</h2>
+<p class="muted" id="attachFor" style="margin-bottom:14px"></p>
+<div id="attachList" style="margin-bottom:14px"></div>
+<div class="row"><input type="file" id="attachFile" accept="image/*,application/pdf" onchange="uploadAttachment(this)">
+<button class="btn ghost" onclick="closeAttachments()">Close</button></div>
+<p class="muted" style="margin-top:10px">Image or PDF, max 5 MB. Stored in Supabase Storage bucket "receipts".</p>
+</div></div>
 <div class="toast" id="toast"></div><div id="printArea"></div>
 <script>
 const KEY="finance-general-v1";
@@ -99,53 +107,109 @@ const sb = CONFIGURED && window.supabase ? window.supabase.createClient(SUPABASE
   {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storage:window.localStorage,storageKey:"finance-dashboard-auth"}}) : null;
 let user=null;
 const cloud=()=>!!(sb&&user);
-function emptyDb(){return{currency:"PKR",accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[],chartAccounts:[],journalEntries:[],customers:[],vendors:[],payments:[],recurring:[]}}
+/* Phase 3: workspace = data owner (own id, or shared workspace owner id when invited) */
+let PHASE3=true, workspaceId=null, myRole="admin", myMemberships=[], workspaceOwnerEmail="";
+const wsId=()=>workspaceId||(user?user.id:null);
+const canWrite=()=>!cloud()||myRole==="admin"||myRole==="accountant";
+const canDelete=()=>!cloud()||myRole==="admin";
+const DEFAULT_RATES={PKR:1,USD:280,EUR:300,GBP:355};
+function emptyDb(){return{currency:"PKR",rates:{...DEFAULT_RATES},accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[],chartAccounts:[],journalEntries:[],customers:[],vendors:[],payments:[],recurring:[],auditLog:[],attachments:[],teamMembers:[]}}
 let PHASE2=true;
 let db;
 if(CONFIGURED){db=emptyDb()}
 else{try{db=JSON.parse(localStorage.getItem(KEY))||emptyDb()}catch(e){db=emptyDb()}}
 function save(){if(!cloud())localStorage.setItem(KEY,JSON.stringify(db))}
+/* ----- Multi-currency (Phase 3): rate = base-currency units per 1 unit of currency ----- */
+function round2(n){return Math.round(n*100)/100}
+function rateFor(cur){if(!cur||cur===db.currency)return 1;
+  const r=db.rates&&+db.rates[cur];return r>0?r:1}
+function convertAmount(amount,cur,rate){
+  const r=cur===db.currency?1:(+rate>0?+rate:rateFor(cur));
+  return round2((+amount||0)*r)}
+function baseOf(x){if(!x)return 0;
+  if(x.baseAmount!=null)return round2(+x.baseAmount);
+  return convertAmount(x.amount,x.currency||db.currency,x.exchangeRate)}
+function baseBalance(x,balance){return round2(balance*(x.exchangeRate||1))}
+function currencyOptions(id,selected){
+  return`<select id="${id}" onchange="syncRate('${id}')">${["PKR","USD","EUR","GBP"].map(c=>
+    `<option ${(selected||db.currency)===c?"selected":""}>${c}</option>`).join("")}</select>`}
+function syncRate(selId){
+  const cur=$(selId).value,rateEl=$(selId.replace("Currency","Rate"));
+  if(rateEl)rateEl.value=rateFor(cur);
+}
+function readCurrency(prefix){
+  const curEl=$(prefix+"Currency"),rateEl=$(prefix+"Rate");
+  const currency=curEl?curEl.value:db.currency;
+  let exchangeRate=currency===db.currency?1:(rateEl?parseFloat(rateEl.value):rateFor(currency));
+  if(!(exchangeRate>0))exchangeRate=rateFor(currency);
+  return{currency,exchangeRate};
+}
 
 /* ----- Cloud data layer (Supabase, owner-scoped by RLS) ----- */
 const MAP={
- transactions:{to:r=>({id:r.id,date:r.tx_date,desc:r.description,cat:r.category,type:r.tx_type,amount:+r.amount,account:r.account||"",accountId:r.account_id||null,journalId:r.journal_entry_id||null,reconciled:!!r.reconciled}),
-   from:t=>({tx_date:t.date,description:t.desc,category:t.cat,tx_type:t.type,amount:t.amount,account:t.account||"",account_id:t.accountId||null,journal_entry_id:t.journalId||null,...(PHASE2?{reconciled:!!t.reconciled}:{})})},
+ transactions:{to:r=>({id:r.id,date:r.tx_date,desc:r.description,cat:r.category,type:r.tx_type,amount:+r.amount,account:r.account||"",accountId:r.account_id||null,journalId:r.journal_entry_id||null,reconciled:!!r.reconciled,
+     currency:r.currency||null,exchangeRate:+r.exchange_rate||1,baseAmount:r.base_amount==null?null:+r.base_amount}),
+   from:t=>({tx_date:t.date,description:t.desc,category:t.cat,tx_type:t.type,amount:t.amount,account:t.account||"",account_id:t.accountId||null,journal_entry_id:t.journalId||null,...(PHASE2?{reconciled:!!t.reconciled}:{}),
+     ...(PHASE3?{currency:t.currency||db.currency,exchange_rate:t.exchangeRate||1,base_amount:baseOf(t)}:{})})},
  accounts:{to:r=>({id:r.id,name:r.name,type:r.type,balance:+r.balance}),
    from:a=>({name:a.name,type:a.type,balance:a.balance})},
  invoices:{to:r=>({id:r.id,client:r.client,amount:+r.amount,due:r.due_date,status:r.status,customerId:r.customer_id||null,
-     taxPercent:+r.tax_percent||0,discount:+r.discount||0,amountPaid:+r.amount_paid||0,issueDate:r.issue_date||null,journalId:r.journal_entry_id||null,items:[]}),
+     taxPercent:+r.tax_percent||0,discount:+r.discount||0,amountPaid:+r.amount_paid||0,issueDate:r.issue_date||null,journalId:r.journal_entry_id||null,items:[],
+     currency:r.currency||null,exchangeRate:+r.exchange_rate||1,baseAmount:r.base_amount==null?null:+r.base_amount}),
    from:i=>({client:i.client,amount:i.amount,due_date:i.due,
      status:PHASE2?i.status:(i.status==="paid"?"paid":i.status==="overdue"?"overdue":"pending"),
      ...(PHASE2?{customer_id:i.customerId||null,tax_percent:i.taxPercent||0,discount:i.discount||0,
-       amount_paid:i.amountPaid||0,issue_date:i.issueDate||today(),journal_entry_id:i.journalId||null}:{})})},
+       amount_paid:i.amountPaid||0,issue_date:i.issueDate||today(),journal_entry_id:i.journalId||null}:{}),
+     ...(PHASE3?{currency:i.currency||db.currency,exchange_rate:i.exchangeRate||1,base_amount:baseOf(i)}:{})})},
  bills:{to:r=>({id:r.id,name:r.name,amount:+r.amount,due:r.due_date,status:r.status,vendorId:r.vendor_id||null,
-     amountPaid:+r.amount_paid||0,cat:r.category||"Utilities",journalId:r.journal_entry_id||null,items:[]}),
+     amountPaid:+r.amount_paid||0,cat:r.category||"Utilities",journalId:r.journal_entry_id||null,items:[],
+     taxPercent:+r.tax_percent||0,issueDate:r.issue_date||null,
+     currency:r.currency||null,exchangeRate:+r.exchange_rate||1,baseAmount:r.base_amount==null?null:+r.base_amount}),
    from:b=>({name:b.name,amount:b.amount,due_date:b.due,
      status:PHASE2?b.status:(b.status==="paid"?"paid":b.status==="overdue"?"overdue":"pending"),
-     ...(PHASE2?{vendor_id:b.vendorId||null,amount_paid:b.amountPaid||0,category:b.cat||"Utilities",journal_entry_id:b.journalId||null}:{})})},
+     ...(PHASE2?{vendor_id:b.vendorId||null,amount_paid:b.amountPaid||0,category:b.cat||"Utilities",journal_entry_id:b.journalId||null}:{}),
+     ...(PHASE3?{tax_percent:b.taxPercent||0,issue_date:b.issueDate||today(),currency:b.currency||db.currency,
+       exchange_rate:b.exchangeRate||1,base_amount:baseOf(b)}:{})})},
  budgets:{to:r=>({id:r.id,cat:r.category,limit:+r.limit_amount}),
    from:b=>({category:b.cat,limit_amount:b.limit})},
  payroll:{to:r=>({id:r.id,name:r.name,salary:+r.salary,paid:!!r.paid}),
    from:e=>({name:e.name,salary:e.salary,paid:e.paid})}};
 async function cloudInsert(table,obj){
-  const{data,error}=await sb.from(table).insert({...MAP[table].from(obj),owner_id:user.id}).select().single();
-  if(error)throw error;return MAP[table].to(data)}
+  const{data,error}=await sb.from(table).insert({...MAP[table].from(obj),owner_id:wsId()}).select().single();
+  if(error)throw error;const saved=MAP[table].to(data);
+  logAudit("create",table,auditSummary(obj),data.id);return saved}
 async function cloudUpdate(table,id,patch){
-  const{error}=await sb.from(table).update(patch).eq("id",id);if(error)throw error}
+  const{error}=await sb.from(table).update(patch).eq("id",id);if(error)throw error;
+  logAudit("update",table,Object.keys(patch).join(", "),id)}
 async function cloudDelete(table,id){
-  const{error}=await sb.from(table).delete().eq("id",id);if(error)throw error}
+  const{error}=await sb.from(table).delete().eq("id",id);if(error)throw error;
+  logAudit("delete",table,"",id)}
+/* ----- Audit log (Phase 3): client-side, after successful mutation; never blocks the mutation ----- */
+function auditSummary(o){if(!o)return"";
+  return String(o.desc||o.name||o.client||o.memo||o.category||o.cat||"").slice(0,140)}
+async function logAudit(action,entity,summary,entityId){
+  const row={id:uid(),action,entity,entityId:entityId?String(entityId):null,
+    summary:String(summary||"").slice(0,200),actorEmail:user?user.email:"local",at:new Date().toISOString()};
+  db.auditLog=db.auditLog||[];db.auditLog.unshift(row);
+  if(cloud()&&PHASE3){
+    try{const{data,error}=await sb.from("audit_log").insert({owner_id:wsId(),actor_id:user.id,
+      actor_email:user.email,action,entity,entity_id:row.entityId,summary:row.summary}).select().single();
+      if(error)throw error;row.id=data.id;row.at=data.created_at;
+    }catch(e){console.warn("Audit log failed",e.message)}
+  }
+}
 const STANDARD_CHART=[
  ["1000","Cash","Asset","Debit"],["1010","Bank","Asset","Debit"],
- ["1200","Accounts Receivable","Asset","Debit"],["2000","Accounts Payable","Liability","Credit"],["2100","Tax Payable","Liability","Credit"],
+ ["1200","Accounts Receivable","Asset","Debit"],["1300","Tax Receivable","Asset","Debit"],["2000","Accounts Payable","Liability","Credit"],["2100","Tax Payable","Liability","Credit"],
  ["3000","Owner Equity","Equity","Credit"],["4000","Sales Revenue","Income","Credit"],
  ["4100","Service Revenue","Income","Credit"],["5000","Rent","Expense","Debit"],
  ["5100","Utilities","Expense","Debit"],["5200","Salaries","Expense","Debit"],
  ["5300","Software","Expense","Debit"],["5400","Marketing","Expense","Debit"],
  ["5500","Food","Expense","Debit"],["5900","Other Expense","Expense","Debit"]];
 async function seedChartIfEmpty(){
-  if(db.chartAccounts.length) return;
+  if(db.chartAccounts.length||!canWrite()) return;
   if(cloud()){
-    const rows=STANDARD_CHART.map(([code,name,type,normal])=>({owner_id:user.id,code,name,account_type:type,normal_balance:normal}));
+    const rows=STANDARD_CHART.map(([code,name,type,normal])=>({owner_id:wsId(),code,name,account_type:type,normal_balance:normal}));
     const{data,error}=await sb.from("chart_accounts").insert(rows).select();
     if(error) throw error;
     db.chartAccounts=(data||[]).map(r=>({id:r.id,code:r.code,name:r.name,type:r.account_type,normal:r.normal_balance}));
@@ -155,34 +219,64 @@ async function seedChartIfEmpty(){
   }
 }
 async function ensureTaxPayable(){
-  if(!db.chartAccounts.length||db.chartAccounts.some(a=>a.name==="Tax Payable"))return;
-  const obj={id:uid(),code:"2100",name:"Tax Payable",type:"Liability",normal:"Credit"};
-  if(db.chartAccounts.some(a=>a.code==="2100"))obj.code="2110";
+  await ensureChartAccount("2100","Tax Payable","Liability","Credit");
+  await ensureChartAccount("1300","Tax Receivable","Asset","Debit");
+}
+async function ensureChartAccount(code,name,type,normal){
+  if(!db.chartAccounts.length||!canWrite()||db.chartAccounts.some(a=>a.name===name))return;
+  const obj={id:uid(),code,name,type,normal};
+  if(db.chartAccounts.some(a=>a.code===code))obj.code=String(+code+10);
   if(cloud()){
     const{data,error}=await sb.from("chart_accounts")
-      .insert({owner_id:user.id,code:obj.code,name:obj.name,account_type:obj.type,normal_balance:obj.normal}).select().single();
+      .insert({owner_id:wsId(),code:obj.code,name:obj.name,account_type:obj.type,normal_balance:obj.normal}).select().single();
     if(error){console.warn("Tax Payable seed failed",error.message);return}
     obj.id=data.id;
   }
   db.chartAccounts.push(obj); save();
 }
+async function resolveWorkspace(){
+  /* Claim pending invites for my email, then decide which workspace to open.
+     Owner fallback: my own workspace is always available (role admin). */
+  workspaceId=user.id;myRole="admin";myMemberships=[];workspaceOwnerEmail=user.email;
+  const claim=await sb.rpc("claim_team_invites");
+  const tm=await sb.from("team_members").select("*").order("created_at");
+  if(claim.error||tm.error){PHASE3=false;return}
+  PHASE3=true;
+  const rows=tm.data||[];
+  myMemberships=rows.filter(r=>r.owner_id!==user.id&&
+    (r.member_user_id===user.id||(r.email||"").toLowerCase()===(user.email||"").toLowerCase()));
+  const chosen=localStorage.getItem("finance-workspace:"+user.id);
+  const mem=myMemberships.find(r=>r.owner_id===chosen);
+  if(mem){workspaceId=mem.owner_id;myRole=mem.role;workspaceOwnerEmail=mem.owner_email||"shared workspace"}
+  /* profiles.role mirrors the role in the currently open workspace */
+  sb.from("profiles").update({role:myRole}).eq("id",user.id).then(()=>{},()=>{});
+}
+async function switchWorkspace(id){
+  localStorage.setItem("finance-workspace:"+user.id,id);
+  await loadCloud();updateChrome();render();
+  toast(id===user.id?"Switched to your workspace":"Switched to shared workspace ("+myRole+")");
+}
 async function loadCloud(){
+  await resolveWorkspace();
+  const W=wsId();
   const tables=Object.keys(MAP);
-  const results=await Promise.all(tables.map(t=>sb.from(t).select("*").order("created_at",{ascending:false})));
+  const results=await Promise.all(tables.map(t=>sb.from(t).select("*").eq("owner_id",W).order("created_at",{ascending:false})));
   for(let i=0;i<tables.length;i++){if(results[i].error)throw results[i].error}
   const by={};tables.forEach((t,i)=>by[t]=(results[i].data||[]).map(MAP[t].to));
-  let currency=db.currency||"PKR";
-  const{data:prof}=await sb.from("profiles").select("currency").eq("id",user.id).maybeSingle();
+  let currency=db.currency||"PKR",rates={...DEFAULT_RATES,...(db.rates||{})};
+  const profCols=PHASE3?"currency,exchange_rates,role":"currency";
+  const{data:prof}=await sb.from("profiles").select(profCols).eq("id",W).maybeSingle();
   if(prof&&prof.currency)currency=prof.currency;
+  if(prof&&prof.exchange_rates)rates={...DEFAULT_RATES,...prof.exchange_rates};
   const[chartRes,entryRes,lineRes]=await Promise.all([
-    sb.from("chart_accounts").select("*").order("code"),
-    sb.from("journal_entries").select("*").order("entry_date",{ascending:false}),
-    sb.from("journal_lines").select("*")]);
+    sb.from("chart_accounts").select("*").eq("owner_id",W).order("code"),
+    sb.from("journal_entries").select("*").eq("owner_id",W).order("entry_date",{ascending:false}),
+    sb.from("journal_lines").select("*").eq("owner_id",W)]);
   const accountingMissing=!!(chartRes.error||entryRes.error||lineRes.error);
   if(accountingMissing)console.warn("Accounting tables missing — run supabase-schema-v2.sql");
   const linesBy={};(lineRes.data||[]).forEach(l=>{(linesBy[l.entry_id]=linesBy[l.entry_id]||[]).push({id:l.id,accountId:l.account_id,debit:+l.debit,credit:+l.credit})});
   const p2=await Promise.all(["customers","vendors","invoice_items","bill_items","payments","recurring_templates"]
-    .map(t=>sb.from(t).select("*").order("created_at",{ascending:false})));
+    .map(t=>sb.from(t).select("*").eq("owner_id",W).order("created_at",{ascending:false})));
   PHASE2=!p2.some(r=>r.error);
   const invItems={},billItems={};
   if(PHASE2){
@@ -191,16 +285,39 @@ async function loadCloud(){
     by.invoices.forEach(i=>i.items=invItems[i.id]||[]);
     by.bills.forEach(b=>b.items=billItems[b.id]||[]);
   }
-  db={currency,accounts:by.accounts,transactions:by.transactions,invoices:by.invoices,
+  let auditLog=[],attachments=[],teamMembers=[];
+  if(PHASE3){
+    const p3=await Promise.all([
+      sb.from("audit_log").select("*").eq("owner_id",W).order("created_at",{ascending:false}).limit(500),
+      sb.from("attachments").select("*").eq("owner_id",W).order("created_at",{ascending:false}),
+      sb.from("team_members").select("*").eq("owner_id",W).order("created_at")]);
+    if(p3.some(r=>r.error))PHASE3=false;
+    else{
+      auditLog=(p3[0].data||[]).map(r=>({id:r.id,action:r.action,entity:r.entity,entityId:r.entity_id,
+        summary:r.summary||"",actorEmail:r.actor_email||"",at:r.created_at}));
+      attachments=(p3[1].data||[]).map(r=>({id:r.id,entityType:r.entity_type,entityId:r.entity_id,
+        fileName:r.file_name,path:r.storage_path,mime:r.mime_type||"",size:+r.size_bytes||0,at:r.created_at}));
+      teamMembers=(p3[2].data||[]).map(r=>({id:r.id,email:r.email,role:r.role,status:r.status,
+        memberUserId:r.member_user_id,at:r.created_at}));
+    }
+  }
+  db={currency,rates,accounts:by.accounts,transactions:by.transactions,invoices:by.invoices,
       bills:by.bills,budgets:by.budgets,employees:by.payroll,
       customers:PHASE2?(p2[0].data||[]).map(r=>({id:r.id,name:r.name,email:r.email||"",phone:r.phone||"",address:r.address||"",notes:r.notes||""})):[],
       vendors:PHASE2?(p2[1].data||[]).map(r=>({id:r.id,name:r.name,email:r.email||"",phone:r.phone||"",address:r.address||"",notes:r.notes||""})):[],
-      payments:PHASE2?(p2[4].data||[]).map(r=>({id:r.id,kind:r.kind,invoiceId:r.invoice_id,billId:r.bill_id,amount:+r.amount,date:r.paid_date,method:r.method||"Cash",journalId:r.journal_entry_id||null})):[],
+      payments:PHASE2?(p2[4].data||[]).map(r=>({id:r.id,kind:r.kind,invoiceId:r.invoice_id,billId:r.bill_id,amount:+r.amount,date:r.paid_date,method:r.method||"Cash",journalId:r.journal_entry_id||null,
+        currency:r.currency||null,exchangeRate:+r.exchange_rate||1,baseAmount:r.base_amount==null?null:+r.base_amount})):[],
       recurring:PHASE2?(p2[5].data||[]).map(r=>({id:r.id,name:r.name,type:r.tx_type,cat:r.category,amount:+r.amount,frequency:r.frequency,nextDate:r.next_date,active:r.active!==false})):[],
       chartAccounts:(chartRes.data||[]).map(r=>({id:r.id,code:r.code,name:r.name,type:r.account_type,normal:r.normal_balance})),
-      journalEntries:accountingMissing?[]:(entryRes.data||[]).map(r=>({id:r.id,date:r.entry_date,memo:r.memo,source:r.source,lines:linesBy[r.id]||[]}))};
+      journalEntries:accountingMissing?[]:(entryRes.data||[]).map(r=>({id:r.id,date:r.entry_date,memo:r.memo,source:r.source,lines:linesBy[r.id]||[]})),
+      auditLog,attachments,teamMembers};
+  /* Legacy rows without currency fields are treated as base currency, rate 1 */
+  [...db.transactions,...db.invoices,...db.bills].forEach(x=>{
+    if(!x.currency)x.currency=currency;
+    if(x.baseAmount==null)x.baseAmount=round2((+x.amount||0)*(x.exchangeRate||1));});
   if(accountingMissing){setTimeout(()=>toast("Run supabase-schema-v2.sql in Supabase SQL Editor to enable accounting",true),600);return}
   if(!PHASE2)setTimeout(()=>toast("Run supabase-schema-v3.sql in Supabase SQL Editor to enable Phase 2 features",true),900);
+  if(!PHASE3)setTimeout(()=>toast("Run supabase-schema-v4.sql in Supabase SQL Editor to enable Phase 3 (team, audit, attachments, multi-currency)",true),1200);
   await seedChartIfEmpty();
   await ensureTaxPayable();
 }
@@ -236,30 +353,31 @@ async function createJournal(date,memo,lines,source){
   const clean=lines.map(l=>({accountId:l.accountId,debit:+l.debit||0,credit:+l.credit||0}));
   if(cloud()){
     const{data:entry,error}=await sb.from("journal_entries")
-      .insert({owner_id:user.id,entry_date:date,memo,source:source||"manual"}).select().single();
+      .insert({owner_id:wsId(),entry_date:date,memo,source:source||"manual"}).select().single();
     if(error)throw error;
     const{data:savedLines,error:lineErr}=await sb.from("journal_lines")
-      .insert(clean.map(l=>({owner_id:user.id,entry_id:entry.id,account_id:l.accountId,debit:l.debit,credit:l.credit}))).select();
+      .insert(clean.map(l=>({owner_id:wsId(),entry_id:entry.id,account_id:l.accountId,debit:l.debit,credit:l.credit}))).select();
     if(lineErr){await sb.from("journal_entries").delete().eq("id",entry.id);throw lineErr}
     const je={id:entry.id,date:entry.entry_date,memo:entry.memo,source:entry.source,
       lines:(savedLines||[]).map(l=>({id:l.id,accountId:l.account_id,debit:+l.debit,credit:+l.credit}))};
-    db.journalEntries.unshift(je); return je;
+    db.journalEntries.unshift(je); logAudit("create","journal_entries",memo,je.id); return je;
   }
   const je={id:uid(),date,memo,source:source||"manual",lines:clean.map(l=>({id:uid(),...l}))};
-  db.journalEntries.unshift(je); save(); return je;
+  db.journalEntries.unshift(je); logAudit("create","journal_entries",memo,je.id); save(); return je;
 }
 async function deleteJournal(id){
   if(cloud()){const{error}=await sb.from("journal_entries").delete().eq("id",id);if(error)throw error}
-  db.journalEntries=db.journalEntries.filter(j=>j.id!==id); save();
+  db.journalEntries=db.journalEntries.filter(j=>j.id!==id); logAudit("delete","journal_entries","",id); save();
 }
 /* Balanced journal for a simple income/expense transaction */
 async function journalForTx(tx){
   await seedChartIfEmpty();
   const cash=chartByName("Cash"), acct=categoryAccount(tx.cat,tx.type);
   if(!cash||!acct) throw new Error("Chart of Accounts is empty");
+  const amt=baseOf(tx); /* journal always in base currency */
   const lines=tx.type==="expense"
-    ? [{accountId:acct.id,debit:tx.amount,credit:0},{accountId:cash.id,debit:0,credit:tx.amount}]
-    : [{accountId:cash.id,debit:tx.amount,credit:0},{accountId:acct.id,debit:0,credit:tx.amount}];
+    ? [{accountId:acct.id,debit:amt,credit:0},{accountId:cash.id,debit:0,credit:amt}]
+    : [{accountId:cash.id,debit:amt,credit:0},{accountId:acct.id,debit:0,credit:amt}];
   return createJournal(tx.date,tx.desc,lines,"transaction");
 }
 /* Add transaction + its journal together; UI updates immediately from local state */
@@ -334,10 +452,13 @@ async function handleSession(session){
   refreshingAuth=true;
   try{
     user=session&&session.user?session.user:null;
+    if(!user){workspaceId=null;myRole="admin";myMemberships=[]}
     if(user){try{await loadCloud()}catch(e){toast("Data load failed: "+e.message,true)}}
     else{db=emptyDb(); if(!CONFIGURED){try{db=JSON.parse(localStorage.getItem(KEY))||emptyDb()}catch(e){db=emptyDb()}
       db.chartAccounts=db.chartAccounts||[]; db.journalEntries=db.journalEntries||[];
       db.customers=db.customers||[];db.vendors=db.vendors||[];db.payments=db.payments||[];db.recurring=db.recurring||[];
+      db.rates={...DEFAULT_RATES,...(db.rates||{})};db.auditLog=db.auditLog||[];
+      db.attachments=db.attachments||[];db.teamMembers=db.teamMembers||[];
       db.invoices.forEach(i=>{i.items=i.items||[];i.amountPaid=i.amountPaid||0});
       db.bills.forEach(b=>{b.items=b.items||[];b.amountPaid=b.amountPaid||0});
       await seedChartIfEmpty(); await ensureTaxPayable()}}
@@ -361,11 +482,15 @@ function updateChrome(){
   const logged=!!user;
   $("authBtn").textContent=logged?"Logout":"Login";
   $("userName").textContent=logged?user.email:"Admin";
-  $("userRole").textContent=logged?"Logged in":"Administrator";
+  $("userRole").textContent=logged?
+    (workspaceId&&workspaceId!==user.id?myRole+" · shared workspace":myRole+" · your workspace"):"Administrator";
   $("userAvatar").textContent=logged?user.email[0].toUpperCase():"A";
   if(cloud()){
-    $("modeBanner").innerHTML="<b>Live database connected.</b> Your entries save to Supabase and load on any device you login from. No bank connection.";
-    $("sideNote").innerHTML="Live data from Supabase.<br>Only you can see your entries.";
+    $("modeBanner").innerHTML="<b>Live database connected.</b> Role: <b>"+myRole+"</b>"+
+      (workspaceId!==user.id?" in shared workspace of "+esc(workspaceOwnerEmail):"")+
+      (myRole==="viewer"?" — read-only, add/edit/delete are hidden.":"")+
+      " Entries save to Supabase. No bank connection.";
+    $("sideNote").innerHTML="Live data from Supabase.<br>Role: "+myRole+".";
     $("footNote").textContent="Live dashboard. Totals are computed from your database entries.";
   }else if(CONFIGURED){
     $("modeBanner").innerHTML="<b>Login to load your data.</b> This dashboard is connected to Supabase — your entries are saved in the database, scoped to your account.";
@@ -376,16 +501,17 @@ function updateChrome(){
 function toast(m,err){const t=$("toast");t.textContent=m;t.style.borderColor=err?"#fb7185":"#10b981";t.style.display="block";setTimeout(()=>t.style.display="none",err?4200:2600)}
 const SYM={PKR:"Rs ",USD:"$ ",EUR:"€ ",GBP:"£ "};
 const fmt=n=>(SYM[db.currency]||"")+Math.round(n).toLocaleString("en-US");
+const fmtCur=(n,cur)=>(SYM[cur||db.currency]||((cur||db.currency)+" "))+Math.round(n).toLocaleString("en-US");
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const sum=(arr,f)=>arr.reduce((a,x)=>a+f(x),0);
 function totals(){
   let inc,exp;
   if(db.journalEntries.length){const pl=profitLoss();inc=pl.totalIncome;exp=pl.totalExpenses}
-  else{inc=sum(db.transactions.filter(t=>t.type==="income"),t=>t.amount);
-       exp=sum(db.transactions.filter(t=>t.type==="expense"),t=>t.amount)}
+  else{inc=sum(db.transactions.filter(t=>t.type==="income"),t=>baseOf(t));
+       exp=sum(db.transactions.filter(t=>t.type==="expense"),t=>baseOf(t))}
   return{balance:ledgerBalance(),inc,exp,profit:inc-exp,
-  pendingInv:sum(db.invoices.filter(i=>invoiceStatus(i)!=="paid"&&invoiceStatus(i)!=="draft"),i=>invoiceBalance(i)),
-  overdueBills:sum(db.bills.filter(b=>billStatus(b)==="overdue"),b=>billBalance(b))}}
+  pendingInv:sum(db.invoices.filter(i=>invoiceStatus(i)!=="paid"&&invoiceStatus(i)!=="draft"),i=>baseBalance(i,invoiceBalance(i))),
+  overdueBills:sum(db.bills.filter(b=>billStatus(b)==="overdue"),b=>baseBalance(b,billBalance(b)))}}
 
 /* ---------- Agent parser ---------- */
 function parseAgent(text){
@@ -396,7 +522,10 @@ function parseAgent(text){
   if(/lakh|lac/.test(m[2]||"")) amount*=100000;
   else if(/hazaar|hazar|k|thousand/.test(m[2]||"")) amount*=1000;
   else if(/million/.test(m[2]||"")) amount*=1000000;
-  if(/dollar|usd|\$/.test(t)&&db.currency==="PKR") amount*=280;
+  let currency=db.currency;
+  if(/dollar|usd|\$/.test(t))currency="USD";
+  else if(/euro|eur|€/.test(t))currency="EUR";
+  else if(/pound|gbp|£/.test(t))currency="GBP";
   const incomeWords=["bheje","bheja","mila","mili","received","salary","payment aya","payment aaya","income","kamai","sale","sold","client ne","advance mila"];
   const expenseWords=["bill","kharch","kharcha","paid","pay kiya","diye","diya","rent","kiraya","grocery","shopping","expense"];
   let type="expense";
@@ -413,7 +542,7 @@ function parseAgent(text){
   let cat=type==="income"?"Income":"General";
   for(const[c,words]of cats) if(words.some(w=>t.includes(w))){cat=c;break}
   if(type==="income"&&cat==="General")cat="Income";
-  return{amount:Math.round(amount),type,cat,desc:text.trim()};
+  return{amount:round2(amount),type,cat,desc:text.trim(),currency,exchangeRate:rateFor(currency)};
 }
 /* ---------- Charts ---------- */
 function cashflowChart(){
@@ -421,7 +550,7 @@ function cashflowChart(){
   for(let i=5;i>=0;i--){const d=new Date(now.getFullYear(),now.getMonth()-i,1);
     months.push({key:d.toISOString().slice(0,7),label:d.toLocaleString("en",{month:"short"}),inc:0,exp:0})}
   db.transactions.forEach(t=>{const mo=months.find(x=>x.key===t.date.slice(0,7));
-    if(mo){if(t.type==="income")mo.inc+=t.amount;else mo.exp+=t.amount}});
+    if(mo){if(t.type==="income")mo.inc+=baseOf(t);else mo.exp+=baseOf(t)}});
   const max=Math.max(1,...months.flatMap(x=>[x.inc,x.exp]));
   const bars=months.map((x,i)=>{const bx=40+i*92;
     const ih=x.inc/max*150,eh=x.exp/max*150;
@@ -435,7 +564,7 @@ function cashflowChart(){
 function donutChart(){
   if(!db.transactions.some(t=>t.type==="expense"))
     return'<p class="muted">No expenses yet — add an entry and the chart will appear here.</p>';
-  const by={};db.transactions.filter(t=>t.type==="expense").forEach(t=>by[t.cat]=(by[t.cat]||0)+t.amount);
+  const by={};db.transactions.filter(t=>t.type==="expense").forEach(t=>by[t.cat]=(by[t.cat]||0)+baseOf(t));
   const entries=Object.entries(by).sort((a,b)=>b[1]-a[1]);
   const total=Math.max(1,sum(entries,e=>e[1]));
   const colors=["#34d399","#e9c767","#38bdf8","#fb7185","#a78bfa","#f59e0b","#2dd4bf"];
@@ -457,7 +586,8 @@ const MODULES=[["overview","▦","Overview"],["chart","🗂","Chart of Accounts"
 ["customers","🤝","Customers"],["vendors","🏭","Vendors"],
 ["invoices","🧾","Invoices"],["bills","💡","Bills & Expenses"],["budgets","🎯","Budgets"],
 ["recurring","🔁","Recurring"],["reconcile","🏦","Bank Reconciliation"],
-["reports","📊","Reports"],["tax","🧮","Tax"],["payroll","👥","Payroll"],["settings","⚙","Settings"]];
+["reports","📊","Reports"],["tax","🧮","Tax"],["payroll","👥","Payroll"],
+["team","👨‍👩‍👧","Team"],["audit","🧾","Audit Log"],["settings","⚙","Settings"]];
 let view="overview";
 function kpi(icon,label,val,cls,trend){return`<div class="card"><h3>${icon} ${label}</h3>
 <div class="big ${cls||""}">${val}</div><p class="muted" style="margin-top:6px">${trend||""}</p></div>`}
@@ -470,10 +600,40 @@ function accountOptions(selId){return`<select id="${selId}"><option value="">Cas
   ${db.accounts.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join("")}</select>`}
 function txTable(list){return`<table><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th>Amount</th><th></th></tr>
 ${list.map(t=>`<tr><td>${t.date}</td><td>${esc(t.desc)}</td><td>${esc(t.cat)}${t.reconciled?' <span class="badge paid">reconciled</span>':""}</td><td>${esc(t.account||"-")}</td>
-<td class="${t.type==="income"?"up":"down"}"><b>${t.type==="income"?"+":"−"}${fmt(t.amount)}</b></td>
-<td><div class="row"><button class="btn ghost small" onclick="editTx('${t.id}')">Edit</button><button class="btn ghost small" onclick="delTx('${t.id}')">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="6" class="muted">No transactions</td></tr>'}</table>`}
+<td class="${t.type==="income"?"up":"down"}"><b>${t.type==="income"?"+":"−"}${fmtCur(t.amount,t.currency)}</b>
+${t.currency&&t.currency!==db.currency?`<br><small class="muted">= ${fmt(baseOf(t))} @ ${t.exchangeRate}</small>`:""}</td>
+<td><div class="row"><button class="btn ghost small" onclick="manageAttachments('transaction','${t.id}')">📎 Receipts (${attachCount("transaction",t.id)})</button>
+<button class="btn ghost small" onclick="editTx('${t.id}')">Edit</button><button class="btn ghost small" onclick="delTx('${t.id}')">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="6" class="muted">No transactions</td></tr>'}</table>`}
+/* Role gating: viewer = read-only (no add/edit/delete), accountant = write but no delete, admin = full.
+   RLS enforces the same rules in the database; this only hides buttons. */
+const MUTATION_FNS=["runAgent","add","edit","del","delete","recordPayment","payEmp","sendInvoice",
+ "toggleRecurring","postDueRecurring","applyReconcile","submitJournal","setCurrency","saveRates",
+ "inviteTeam","removeTeam","changeTeamRole","uploadAttachment","deleteAttachment","markPaid"];
+function isMutationOnclick(oc){if(!oc)return false;
+  return MUTATION_FNS.some(f=>new RegExp("^"+f).test(oc.trim()))}
+function isDeleteOnclick(oc){if(!oc)return false;
+  return /^(del|delete|removeTeam)/.test(oc.trim())}
+function applyRoleGating(){
+  if(cloud()&&myRole!=="admin"){
+    document.querySelectorAll("#curSel,.rateInput").forEach(el=>el.disabled=true);
+  }
+  if(canWrite()&&canDelete())return;
+  document.querySelectorAll("#view button").forEach(b=>{
+    const oc=b.getAttribute("onclick")||"";
+    if(!canWrite()&&isMutationOnclick(oc))b.style.display="none";
+    else if(!canDelete()&&isDeleteOnclick(oc))b.style.display="none";
+  });
+  if(!canWrite()){
+    const allow=new Set(["txSearch","txTypeF","txCatF","auditSearch","auditEntityF","auditActionF"]);
+    document.querySelectorAll("#view input,#view select,#view textarea").forEach(el=>{
+      if(!allow.has(el.id)&&!(el.getAttribute("onchange")||"").includes("ledgerAccountId"))el.disabled=true;
+    });
+  }
+}
 function render(){
-  $("sideNav").innerHTML=MODULES.map(([v,ic,l])=>
+  const mods=MODULES.filter(([v])=>v!=="team"||myRole==="admin"||!cloud());
+  if(view==="team"&&cloud()&&myRole!=="admin")view="overview";
+  $("sideNav").innerHTML=mods.map(([v,ic,l])=>
    `<button class="sidebtn ${view===v?"active":""}" onclick="go('${v}')"><span>${ic}</span><span class="lbl">${l}</span></button>`).join("");
   const T=totals();
   $("topCurrency").textContent=db.currency;
@@ -481,8 +641,9 @@ function render(){
   const V={overview:viewOverview,chart:viewChart,journal:viewJournal,ledger:viewLedger,transactions:viewTx,accounts:viewAccounts,
    customers:viewCustomers,vendors:viewVendors,invoices:viewInvoices,
    bills:viewBills,budgets:viewBudgets,recurring:viewRecurring,reconcile:viewReconcile,
-   reports:viewReports,tax:viewTax,payroll:viewPayroll,settings:viewSettings};
+   reports:viewReports,tax:viewTax,payroll:viewPayroll,team:viewTeam,audit:viewAudit,settings:viewSettings};
   $("view").innerHTML=V[view](T);
+  applyRoleGating();
   if(view==="tax")calcTax();
 }
 function go(v){view=v;render();window.scrollTo(0,0)}
@@ -507,17 +668,20 @@ function viewOverview(T){
   <div class="panel"><h2>Upcoming bills</h2>${db.bills.filter(b=>billStatus(b)!=="paid").map(b=>
    `<div class="row" style="justify-content:space-between;padding:9px 0;border-bottom:1px solid #173528">
    <span>${esc(b.name)}<br><small class="muted">Due ${b.due}</small></span>
-   <span><b>${fmt(billBalance(b))}</b> <span class="badge ${billStatus(b)}">${billStatus(b)}</span></span></div>`).join("")||'<p class="muted">No upcoming bills</p>'}</div></div>`;
+   <span><b>${fmt(baseBalance(b,billBalance(b)))}</b> <span class="badge ${billStatus(b)}">${billStatus(b)}</span></span></div>`).join("")||'<p class="muted">No upcoming bills</p>'}</div></div>`;
 }
 async function runAgent(){
   const text=$("agentText").value.trim();if(!text)return toast("Type an entry first");
   const p=parseAgent(text);
   if(!p||!p.amount){$("agentSteps").innerHTML="✕ Amount samajh nahi aya — number likho, jese: bijli ka bill 8000";return}
   const snap=accountSnapshot("agentAccount");
-  try{await addTxWithJournal({id:uid(),date:today(),desc:p.desc,cat:p.cat,type:p.type,amount:p.amount,...snap})}
+  try{await addTxWithJournal({id:uid(),date:today(),desc:p.desc,cat:p.cat,type:p.type,amount:p.amount,
+    currency:p.currency,exchangeRate:p.exchangeRate,baseAmount:convertAmount(p.amount,p.currency,p.exchangeRate),...snap})}
   catch(e){$("agentSteps").innerHTML="✕ Save failed: "+esc(e.message||e);return}
   render(); /* totals update immediately from local state, no refetch wait */
-  $("agentSteps").innerHTML=`✓ Amount detected: <b>${fmt(p.amount)}</b><br>✓ Type: <b>${p.type}</b> · Category: <b>${p.cat}</b><br>✓ Entry + balanced journal added — totals updated.`;
+  $("agentSteps").innerHTML=`✓ Amount detected: <b>${fmtCur(p.amount,p.currency)}</b>`+
+    (p.currency!==db.currency?` = <b>${fmt(convertAmount(p.amount,p.currency,p.exchangeRate))}</b> @ rate ${p.exchangeRate}`:"")+
+    `<br>✓ Type: <b>${p.type}</b> · Category: <b>${p.cat}</b><br>✓ Entry + balanced journal (base currency) added — totals updated.`;
   toast("Entry added");
 }
 function viewTx(){
@@ -529,7 +693,9 @@ function viewTx(){
   <select id="txType"><option value="expense">Expense</option><option value="income">Income</option></select>
   <input id="txCat" placeholder="Category" style="width:150px">
   <input id="txDate" type="date" value="${today()}">${accountOptions("txAccount")}
-  <button class="btn" onclick="addTx()">Add</button></div></div>
+  ${currencyOptions("txCurrency")}<label class="muted">Rate <input id="txRate" type="number" step="any" value="1" style="width:100px"></label>
+  <button class="btn" onclick="addTx()">Add</button></div>
+  <p class="muted" style="margin-top:10px">Rate = ${db.currency} per 1 unit of chosen currency. Journal and reports use the converted ${db.currency} amount.</p></div>
   <div class="panel"><div class="row" style="margin-bottom:12px">
   <input id="txSearch" placeholder="Search..." oninput="filterTx()" style="flex:1">
   <select id="txTypeF" onchange="filterTx()"><option value="">All types</option><option value="income">Income</option><option value="expense">Expense</option></select>
@@ -543,8 +709,10 @@ function filterTx(){const q=($("txSearch").value||"").toLowerCase(),ty=$("txType
 async function addTx(){const d=$("txDesc").value.trim(),a=parseFloat($("txAmount").value);
   if(!d||!a)return toast("Description and amount needed");
   if(!$("txDate").value)return toast("Date is required");
+  const cur=readCurrency("tx");
   try{await addTxWithJournal({id:uid(),date:$("txDate").value,desc:d,cat:$("txCat").value.trim()||"General",
-  type:$("txType").value,amount:a,...accountSnapshot("txAccount")})}
+  type:$("txType").value,amount:a,...cur,baseAmount:convertAmount(a,cur.currency,cur.exchangeRate),
+  ...accountSnapshot("txAccount")})}
   catch(e){return fail(e)}
   render();toast("Transaction added")}
 async function delTx(id){
@@ -562,10 +730,15 @@ async function editTx(id){
   const cat=prompt("Category",t.cat);if(cat===null)return;
   const type=prompt("Type: income or expense",t.type);if(!["income","expense"].includes(type))return toast("Type must be income or expense");
   const date=prompt("Date (YYYY-MM-DD)",t.date);if(!/^\d{4}-\d{2}-\d{2}$/.test(date||""))return toast("Valid date needed (YYYY-MM-DD)");
+  const currency=(prompt("Currency: PKR, USD, EUR or GBP",t.currency||db.currency)||"").toUpperCase();
+  if(!["PKR","USD","EUR","GBP"].includes(currency))return toast("Invalid currency");
+  const exchangeRate=currency===db.currency?1:parseFloat(prompt("Exchange rate ("+db.currency+" per 1 "+currency+")",t.exchangeRate||rateFor(currency)));
+  if(!(exchangeRate>0))return toast("Valid exchange rate needed");
   const old={...t};
   try{
     if(t.journalId)await deleteJournal(t.journalId);
-    Object.assign(t,{desc:desc.trim()||t.desc,amount,cat:cat.trim()||"General",type,date});
+    Object.assign(t,{desc:desc.trim()||t.desc,amount,cat:cat.trim()||"General",type,date,
+      currency,exchangeRate,baseAmount:convertAmount(amount,currency,exchangeRate)});
     const je=await journalForTx(t); t.journalId=je.id;
     if(cloud())await cloudUpdate("transactions",id,MAP.transactions.from(t));
   }catch(e){Object.assign(t,old);return fail(e)}
@@ -611,13 +784,53 @@ async function delAccount(id){
   try{if(cloud())await cloudDelete("accounts",id)}catch(e){return fail(e)}
   db.accounts=db.accounts.filter(a=>a.id!==id);save();render();toast("Account deleted")}
 /* ---------- Phase 2: Customers, Vendors, Invoices, Bills, Payments, Recurring, Reconciliation ---------- */
-const round2=n=>Math.round(n*100)/100;
 function invoiceTotals(items,taxPercent,discount){
   const subtotal=round2(sum(items||[],i=>(+i.qty||0)*(+i.rate||0)));
   const disc=Math.min(Math.max(0,+discount||0),subtotal);
   const taxable=round2(subtotal-disc);
   const tax=round2(taxable*(+taxPercent||0)/100);
   return{subtotal,discount:disc,taxable,tax,total:round2(taxable+tax)};
+}
+function billTotals(subtotal,taxPercent){
+  const sub=round2(Math.max(0,+subtotal||0));
+  const tax=round2(sub*(+taxPercent||0)/100);
+  return{subtotal:sub,tax,total:round2(sub+tax)};
+}
+function billTaxPortion(b){ /* tax included in stored total */
+  const pct=+b.taxPercent||0;if(!pct)return 0;
+  return round2((+b.amount||0)*pct/(100+pct));
+}
+function invoiceTaxPortion(i){
+  const t=invoiceTotals(i.items&&i.items.length?i.items:[{qty:1,rate:i.amount}],i.taxPercent,i.discount);
+  return t.tax;
+}
+/* Tax report: output tax (invoices, sent+) minus input tax (bills), in base currency */
+function taxReport(){
+  const byMonth={};
+  const add=(date,output,input)=>{const k=(date||today()).slice(0,7);
+    byMonth[k]=byMonth[k]||{output:0,input:0};
+    byMonth[k].output=round2(byMonth[k].output+output);
+    byMonth[k].input=round2(byMonth[k].input+input)};
+  db.invoices.filter(i=>invoiceStatus(i)!=="draft").forEach(i=>
+    add(i.issueDate||i.due,round2(invoiceTaxPortion(i)*(i.exchangeRate||1)),0));
+  db.bills.forEach(b=>add(b.issueDate||b.due,0,round2(billTaxPortion(b)*(b.exchangeRate||1))));
+  const output=round2(sum(Object.values(byMonth),v=>v.output));
+  const input=round2(sum(Object.values(byMonth),v=>v.input));
+  return{byMonth,output,input,net:round2(output-input)};
+}
+function taxReportPanel(){
+  const r=taxReport();
+  return`<div class="panel"><h2>Tax Report — output vs input tax (${db.currency})</h2>
+  <div class="grid" style="margin-bottom:14px">
+  ${kpi("🧾","Output tax collected",fmt(r.output),"gold","from sent invoices")}
+  ${kpi("🏭","Input tax paid",fmt(r.input),"up","from bills")}
+  ${kpi("🏛",r.net>=0?"Net tax payable":"Net tax receivable",fmt(Math.abs(r.net)),r.net>=0?"down":"up","output − input")}
+  </div>
+  <table><tr><th>Month</th><th>Output tax</th><th>Input tax</th><th>Net payable</th></tr>
+  ${Object.entries(r.byMonth).sort().map(([m,v])=>`<tr><td>${m}</td><td>${fmt(v.output)}</td>
+  <td>${fmt(v.input)}</td><td><b>${fmt(round2(v.output-v.input))}</b></td></tr>`).join("")
+  ||'<tr><td colspan="4" class="muted">No taxed invoices or bills yet — figures are zero.</td></tr>'}
+  </table><p class="muted" style="margin-top:10px">Draft invoices excluded. Foreign-currency tax converted at each entry's stored rate. Summary only — not a tax filing.</p></div>`;
 }
 function invoiceBalance(i){return round2(Math.max(0,(+i.amount||0)-(+i.amountPaid||0)))}
 function billBalance(b){return round2(Math.max(0,(+b.amount||0)-(+b.amountPaid||0)))}
@@ -703,7 +916,7 @@ function matchStatement(lines,txs){
     let best=null,bestDiff=99;
     txs.forEach(t=>{
       if(used.has(t.id)||t.reconciled)return;
-      if(Math.abs(Math.abs(line.amount)-t.amount)>0.01)return;
+      if(Math.abs(Math.abs(line.amount)-baseOf(t))>0.01)return;
       if(line.amount>0&&t.type!=="income")return;
       if(line.amount<0&&t.type!=="expense")return;
       const diff=Math.abs(Math.floor((new Date(line.date)-new Date(t.date))/86400000));
@@ -724,10 +937,10 @@ function phase2Notice(){
 /* ----- Customers & Vendors ----- */
 function customerOwed(c){
   return round2(sum(db.invoices.filter(i=>(i.customerId===c.id||(!i.customerId&&i.client===c.name))&&invoiceStatus(i)!=="draft"),
-    i=>invoiceBalance(i)));
+    i=>baseBalance(i,invoiceBalance(i))));
 }
 function vendorOwed(v){
-  return round2(sum(db.bills.filter(b=>b.vendorId===v.id||(!b.vendorId&&b.name===v.name)),b=>billBalance(b)));
+  return round2(sum(db.bills.filter(b=>b.vendorId===v.id||(!b.vendorId&&b.name===v.name)),b=>baseBalance(b,billBalance(b))));
 }
 function contactView(kind){
   const isCust=kind==="customers",list=isCust?db.customers:db.vendors;
@@ -754,9 +967,9 @@ async function addContact(kind){
   const obj={id:uid(),name,email:$("ctEmail").value.trim(),phone:$("ctPhone").value.trim(),address:$("ctAddress").value.trim(),notes:""};
   try{
     if(cloud()&&PHASE2){const{data,error}=await sb.from(kind)
-      .insert({owner_id:user.id,name:obj.name,email:obj.email,phone:obj.phone,address:obj.address,notes:""}).select().single();
+      .insert({owner_id:wsId(),name:obj.name,email:obj.email,phone:obj.phone,address:obj.address,notes:""}).select().single();
       if(error)throw error;obj.id=data.id}
-    db[kind].push(obj);
+    db[kind].push(obj);logAudit("create",kind,obj.name,obj.id);
   }catch(e){return fail(e)}
   save();render();toast((kind==="customers"?"Customer":"Vendor")+" added")}
 async function editContact(kind,id){
@@ -782,7 +995,7 @@ async function saveItems(table,refKey,refId,items){
   if(delErr)throw delErr;
   if(!items.length)return[];
   const{data,error}=await sb.from(table).insert(items.map(i=>({
-    owner_id:user.id,[refKey]:refId,description:i.desc,qty:i.qty,rate:i.rate}))).select();
+    owner_id:wsId(),[refKey]:refId,description:i.desc,qty:i.qty,rate:i.rate}))).select();
   if(error)throw error;
   return(data||[]).map(r=>({id:r.id,desc:r.description,qty:+r.qty,rate:+r.rate}));
 }
@@ -790,16 +1003,21 @@ async function invoiceJournal(inv){
   await seedChartIfEmpty();await ensureTaxPayable();
   const ar=chartByName("Accounts Receivable"),rev=chartByName("Sales Revenue"),taxP=chartByName("Tax Payable");
   const t=invoiceTotals(inv.items.length?inv.items:[{desc:inv.client,qty:1,rate:inv.amount}],inv.taxPercent,inv.discount);
-  const lines=[{accountId:ar.id,debit:t.total,credit:0},
-               {accountId:rev.id,debit:0,credit:t.taxable}];
-  if(t.tax>0)lines.push({accountId:taxP.id,debit:0,credit:t.tax});
+  const r=inv.exchangeRate||1; /* journal in base currency */
+  const lines=[{accountId:ar.id,debit:round2(t.total*r),credit:0},
+               {accountId:rev.id,debit:0,credit:round2(t.taxable*r)}];
+  if(t.tax>0)lines.push({accountId:taxP.id,debit:0,credit:round2(t.tax*r)});
   return createJournal(inv.issueDate||today(),"Invoice — "+inv.client,lines,"invoice");
 }
 async function billJournal(bill){
-  await seedChartIfEmpty();
+  await seedChartIfEmpty();await ensureTaxPayable();
   const ap=chartByName("Accounts Payable"),exp=categoryAccount(bill.cat||"Utilities","expense");
-  return createJournal(today(),"Bill — "+bill.name,
-    [{accountId:exp.id,debit:bill.amount,credit:0},{accountId:ap.id,debit:0,credit:bill.amount}],"bill");
+  const taxRec=chartByName("Tax Receivable");
+  const r=bill.exchangeRate||1,tax=billTaxPortion(bill);
+  const lines=[{accountId:exp.id,debit:round2((bill.amount-tax)*r),credit:0}];
+  if(tax>0&&taxRec)lines.push({accountId:taxRec.id,debit:round2(tax*r),credit:0});
+  lines.push({accountId:ap.id,debit:0,credit:round2(bill.amount*r)});
+  return createJournal(bill.issueDate||today(),"Bill — "+bill.name,lines,"bill");
 }
 let invItemCount=1,billItemCount=1;
 function itemRow(prefix,i){
@@ -821,13 +1039,15 @@ function addItemLine(prefix){
   const isInv=prefix==="inv";
   const saved={items:readItems(prefix,isInv?invItemCount:billItemCount)};
   if(isInv){saved.client=$("invCustomer").value;saved.clientName=$("invClientName").value;saved.due=$("invDue").value;
-    saved.tax=$("invTax").value;saved.disc=$("invDiscount").value;invItemCount++}
+    saved.tax=$("invTax").value;saved.disc=$("invDiscount").value;
+    saved.cur=$("invCurrency").value;saved.rate=$("invRate").value;invItemCount++}
   else{saved.vendor=$("billVendor").value;saved.name=$("billName").value;saved.cat=$("billCat").value;
-    saved.amount=$("billAmount").value;saved.due=$("billDue").value;billItemCount++}
+    saved.amount=$("billAmount").value;saved.due=$("billDue").value;
+    saved.tax=$("billTax").value;saved.cur=$("billCurrency").value;saved.rate=$("billRate").value;billItemCount++}
   render();
   saved.items.forEach((it,i)=>{$(prefix+"Desc"+i).value=it.desc;$(prefix+"Qty"+i).value=it.qty;$(prefix+"Rate"+i).value=it.rate});
-  if(isInv){$("invCustomer").value=saved.client;$("invClientName").value=saved.clientName;$("invDue").value=saved.due;$("invTax").value=saved.tax;$("invDiscount").value=saved.disc}
-  else{$("billVendor").value=saved.vendor;$("billName").value=saved.name;$("billCat").value=saved.cat;$("billAmount").value=saved.amount;$("billDue").value=saved.due}
+  if(isInv){$("invCustomer").value=saved.client;$("invClientName").value=saved.clientName;$("invDue").value=saved.due;$("invTax").value=saved.tax;$("invDiscount").value=saved.disc;$("invCurrency").value=saved.cur;$("invRate").value=saved.rate}
+  else{$("billVendor").value=saved.vendor;$("billName").value=saved.name;$("billCat").value=saved.cat;$("billAmount").value=saved.amount;$("billDue").value=saved.due;$("billTax").value=saved.tax;$("billCurrency").value=saved.cur;$("billRate").value=saved.rate}
 }
 function viewInvoices(){return`<h2 style="margin-bottom:16px">Invoices</h2>${phase2Notice()}
   <div class="panel" style="margin-top:0"><h2>Create invoice</h2>
@@ -837,7 +1057,8 @@ function viewInvoices(){return`<h2 style="margin-bottom:16px">Invoices</h2>${pha
   <input id="invClientName" placeholder="Or new client name">
   <label class="muted">Due <input id="invDue" type="date"></label>
   <label class="muted">Tax % <input id="invTax" type="number" value="0" style="width:90px"></label>
-  <label class="muted">Discount <input id="invDiscount" type="number" value="0" style="width:120px"></label></div>
+  <label class="muted">Discount <input id="invDiscount" type="number" value="0" style="width:120px"></label>
+  ${currencyOptions("invCurrency")}<label class="muted">Rate <input id="invRate" type="number" step="any" value="1" style="width:100px"></label></div>
   ${Array.from({length:invItemCount},(_,i)=>itemRow("inv",i)).join("")}
   <div class="row"><button class="btn ghost" onclick="addItemLine('inv')">+ Add line item</button>
   <button class="btn ghost" onclick="addInvoice('draft')">Save draft</button>
@@ -846,11 +1067,13 @@ function viewInvoices(){return`<h2 style="margin-bottom:16px">Invoices</h2>${pha
   <div class="panel"><table><tr><th>Client</th><th>Total</th><th>Paid</th><th>Balance</th><th>Due</th><th>Status</th><th>Actions</th></tr>
   ${db.invoices.map(i=>{const st=invoiceStatus(i);return`<tr><td><b>${esc(i.client)}</b>
   ${i.items&&i.items.length?`<br><small class="muted">${i.items.map(x=>esc(x.desc)+" ×"+x.qty).join(", ")}</small>`:""}</td>
-  <td><b>${fmt(i.amount)}</b></td><td>${fmt(i.amountPaid||0)}</td><td><b>${fmt(invoiceBalance(i))}</b></td><td>${i.due}</td>
+  <td><b>${fmtCur(i.amount,i.currency)}</b>${i.currency&&i.currency!==db.currency?`<br><small class="muted">= ${fmt(baseOf(i))}</small>`:""}</td>
+  <td>${fmtCur(i.amountPaid||0,i.currency)}</td><td><b>${fmtCur(invoiceBalance(i),i.currency)}</b></td><td>${i.due}</td>
   <td><span class="badge ${st}">${st}</span></td><td><div class="row">
   ${st==="draft"?`<button class="btn small" onclick="sendInvoice('${i.id}')">Send</button>`:""}
   ${st!=="paid"&&st!=="draft"?`<button class="btn small" onclick="recordPayment('invoice','${i.id}')">Record payment</button>
   <button class="btn ghost small" onclick="remind('${i.id}')">Copy reminder</button>`:""}
+  <button class="btn ghost small" onclick="manageAttachments('invoice','${i.id}')">📎 Receipts (${attachCount("invoice",i.id)})</button>
   <button class="btn ghost small" onclick="printInvoice('${i.id}')">Print / PDF</button>
   <button class="btn ghost small" onclick="editInvoice('${i.id}')">Edit</button>
   <button class="btn ghost small" onclick="delInvoice('${i.id}')">Delete</button></div></td></tr>`}).join("")
@@ -864,7 +1087,7 @@ function paymentsPanel(kind){
   <table><tr><th>Date</th><th>${kind==="invoice"?"Client":"Bill"}</th><th>Method</th><th>Amount</th></tr>
   ${list.map(p=>{const ref=kind==="invoice"?db.invoices.find(i=>i.id===p.invoiceId):db.bills.find(b=>b.id===p.billId);
     return`<tr><td>${p.date}</td><td>${esc(ref?(kind==="invoice"?ref.client:ref.name):"(deleted)")}</td>
-    <td>${esc(p.method)}</td><td><b>${fmt(p.amount)}</b></td></tr>`}).join("")}</table></div>`;
+    <td>${esc(p.method)}</td><td><b>${fmtCur(p.amount,p.currency||(ref?ref.currency:db.currency))}</b></td></tr>`}).join("")}</table></div>`;
 }
 async function addInvoice(mode){
   if(phase2Guard())return;
@@ -878,11 +1101,14 @@ async function addInvoice(mode){
   const taxPercent=parseFloat($("invTax").value)||0,discount=parseFloat($("invDiscount").value)||0;
   const t=invoiceTotals(items,taxPercent,discount);
   if(t.total<=0)return toast("Invoice total must be greater than zero");
+  const cur=readCurrency("inv");
   const inv={id:uid(),client,customerId:custId,amount:t.total,due:$("invDue").value,
-    status:mode,taxPercent,discount:t.discount,amountPaid:0,issueDate:today(),journalId:null,items};
+    status:mode,taxPercent,discount:t.discount,amountPaid:0,issueDate:today(),journalId:null,items,
+    ...cur,baseAmount:convertAmount(t.total,cur.currency,cur.exchangeRate)};
   try{
     const saved=await addRow("invoices",inv,"invoices",true);
-    Object.assign(saved,{items,taxPercent,discount:t.discount,amountPaid:0,customerId:custId,issueDate:today()});
+    Object.assign(saved,{items,taxPercent,discount:t.discount,amountPaid:0,customerId:custId,issueDate:today(),
+      currency:cur.currency,exchangeRate:cur.exchangeRate,baseAmount:inv.baseAmount});
     saved.items=await saveItems("invoice_items","invoice_id",saved.id,items);
     if(mode==="sent"){const je=await invoiceJournal(saved);saved.journalId=je.id;
       if(cloud()&&PHASE2)await cloudUpdate("invoices",saved.id,{journal_entry_id:je.id,status:"sent"})}
@@ -905,10 +1131,10 @@ async function recordPayment(kind,id,fullAmount){
   if(balance<=0)return toast("Already fully paid");
   let amount=fullAmount;
   if(amount===undefined){
-    amount=parseFloat(prompt("Payment amount (balance "+fmt(balance)+")",balance));
+    amount=parseFloat(prompt("Payment amount in "+(ref.currency||db.currency)+" (balance "+fmtCur(balance,ref.currency)+")",balance));
     if(!amount||amount<=0)return toast("Valid payment amount needed");
   }
-  if(amount>balance+0.001)return toast("Payment cannot exceed balance "+fmt(balance),true);
+  if(amount>balance+0.001)return toast("Payment cannot exceed balance "+fmtCur(balance,ref.currency),true);
   const date=prompt("Payment date (YYYY-MM-DD)",today());
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date||""))return toast("Valid date needed");
   const method=prompt("Method: Cash, Bank, Card or Transfer","Cash")||"Cash";
@@ -916,16 +1142,19 @@ async function recordPayment(kind,id,fullAmount){
     await seedChartIfEmpty();
     const cash=chartByName("Cash");
     const other=chartByName(isInv?"Accounts Receivable":"Accounts Payable");
-    const lines=isInv?[{accountId:cash.id,debit:amount,credit:0},{accountId:other.id,debit:0,credit:amount}]
-                     :[{accountId:other.id,debit:amount,credit:0},{accountId:cash.id,debit:0,credit:amount}];
+    const baseAmt=round2(amount*(ref.exchangeRate||1)); /* journal in base currency */
+    const lines=isInv?[{accountId:cash.id,debit:baseAmt,credit:0},{accountId:other.id,debit:0,credit:baseAmt}]
+                     :[{accountId:other.id,debit:baseAmt,credit:0},{accountId:cash.id,debit:0,credit:baseAmt}];
     const je=await createJournal(date,(isInv?"Invoice payment — "+ref.client:"Bill payment — "+ref.name),lines,"payment");
-    const pay={id:uid(),kind,invoiceId:isInv?id:null,billId:isInv?null:id,amount,date,method,journalId:je.id};
+    const pay={id:uid(),kind,invoiceId:isInv?id:null,billId:isInv?null:id,amount,date,method,journalId:je.id,
+      currency:ref.currency||db.currency,exchangeRate:ref.exchangeRate||1,baseAmount:baseAmt};
     if(cloud()&&PHASE2){
-      const{data,error}=await sb.from("payments").insert({owner_id:user.id,kind,
-        invoice_id:pay.invoiceId,bill_id:pay.billId,amount,paid_date:date,method,journal_entry_id:je.id}).select().single();
+      const{data,error}=await sb.from("payments").insert({owner_id:wsId(),kind,
+        invoice_id:pay.invoiceId,bill_id:pay.billId,amount,paid_date:date,method,journal_entry_id:je.id,
+        ...(PHASE3?{currency:pay.currency,exchange_rate:pay.exchangeRate,base_amount:pay.baseAmount}:{})}).select().single();
       if(error)throw error;pay.id=data.id;
     }
-    db.payments.unshift(pay);
+    db.payments.unshift(pay);logAudit("create","payments",(isInv?"Invoice":"Bill")+" payment "+fmtCur(amount,pay.currency),pay.id);
     ref.amountPaid=round2((+ref.amountPaid||0)+amount);
     ref.status=isInv?invoiceStatus(ref):billStatus(ref);
     if(cloud())await cloudUpdate(isInv?"invoices":"bills",id,
@@ -941,6 +1170,10 @@ async function editInvoice(id){
   if(isNaN(taxPercent)||taxPercent<0)return toast("Valid tax % needed");
   const discount=parseFloat(prompt("Discount amount",i.discount||0));
   if(isNaN(discount)||discount<0)return toast("Valid discount needed");
+  const currency=(prompt("Currency: PKR, USD, EUR or GBP",i.currency||db.currency)||"").toUpperCase();
+  if(!["PKR","USD","EUR","GBP"].includes(currency))return toast("Invalid currency");
+  const exchangeRate=currency===db.currency?1:parseFloat(prompt("Exchange rate ("+db.currency+" per 1 "+currency+")",i.exchangeRate||rateFor(currency)));
+  if(!(exchangeRate>0))return toast("Valid exchange rate needed");
   let items=i.items&&i.items.length?i.items:null;
   if(!items){
     const amount=parseFloat(prompt("Amount",i.amount));
@@ -952,7 +1185,8 @@ async function editInvoice(id){
   const wasDraft=i.status==="draft";
   try{
     if(i.journalId){await deleteJournal(i.journalId);i.journalId=null}
-    Object.assign(i,{due,taxPercent,discount:t.discount,amount:t.total,items});
+    Object.assign(i,{due,taxPercent,discount:t.discount,amount:t.total,items,
+      currency,exchangeRate,baseAmount:convertAmount(t.total,currency,exchangeRate)});
     i.items=await saveItems("invoice_items","invoice_id",id,items);
     if(!wasDraft){const je=await invoiceJournal(i);i.journalId=je.id}
     i.status=invoiceStatus(i);
@@ -973,7 +1207,7 @@ async function delInvoice(id){
   db.payments=db.payments.filter(p=>p.invoiceId!==id);
   db.invoices=db.invoices.filter(x=>x.id!==id);save();render();toast("Invoice deleted")}
 function remind(id){const i=db.invoices.find(x=>x.id===id);
-  const msg=`Assalam-o-Alaikum ${i.client}, friendly reminder: invoice balance of ${fmt(invoiceBalance(i))} (total ${fmt(i.amount)}) was due on ${i.due}. Please let us know when payment is sent. Thank you!`;
+  const msg=`Assalam-o-Alaikum ${i.client}, friendly reminder: invoice balance of ${fmtCur(invoiceBalance(i),i.currency)} (total ${fmtCur(i.amount,i.currency)}) was due on ${i.due}. Please let us know when payment is sent. Thank you!`;
   navigator.clipboard&&navigator.clipboard.writeText(msg);toast("Reminder draft copied")}
 function printInvoice(id){
   const i=db.invoices.find(x=>x.id===id);if(!i)return;
@@ -986,15 +1220,16 @@ function printInvoice(id){
   ${cust&&cust.email?"<br>"+esc(cust.email):""}${cust&&cust.phone?"<br>"+esc(cust.phone):""}
   ${cust&&cust.address?"<br>"+esc(cust.address):""}</p>
   <table><tr><th>Description</th><th>Qty</th><th>Rate</th><th style="text-align:right">Amount</th></tr>
-  ${items.map(x=>`<tr><td>${esc(x.desc)}</td><td>${x.qty}</td><td>${fmt(x.rate)}</td>
-  <td style="text-align:right">${fmt(x.qty*x.rate)}</td></tr>`).join("")}</table>
+  ${items.map(x=>`<tr><td>${esc(x.desc)}</td><td>${x.qty}</td><td>${fmtCur(x.rate,i.currency)}</td>
+  <td style="text-align:right">${fmtCur(x.qty*x.rate,i.currency)}</td></tr>`).join("")}</table>
   <table style="width:320px;margin-left:auto;margin-top:16px">
-  <tr><td>Subtotal</td><td style="text-align:right">${fmt(t.subtotal)}</td></tr>
-  ${t.discount?`<tr><td>Discount</td><td style="text-align:right">−${fmt(t.discount)}</td></tr>`:""}
-  ${t.tax?`<tr><td>Tax (${i.taxPercent||0}%)</td><td style="text-align:right">${fmt(t.tax)}</td></tr>`:""}
-  <tr><td><b>Total</b></td><td style="text-align:right"><b>${fmt(t.total)}</b></td></tr>
-  <tr><td>Paid</td><td style="text-align:right">${fmt(i.amountPaid||0)}</td></tr>
-  <tr><td><b>Balance due</b></td><td style="text-align:right"><b>${fmt(invoiceBalance(i))}</b></td></tr></table>
+  <tr><td>Subtotal</td><td style="text-align:right">${fmtCur(t.subtotal,i.currency)}</td></tr>
+  ${t.discount?`<tr><td>Discount</td><td style="text-align:right">−${fmtCur(t.discount,i.currency)}</td></tr>`:""}
+  ${t.tax?`<tr><td>Tax (${i.taxPercent||0}%)</td><td style="text-align:right">${fmtCur(t.tax,i.currency)}</td></tr>`:""}
+  <tr><td><b>Total</b></td><td style="text-align:right"><b>${fmtCur(t.total,i.currency)}</b></td></tr>
+  <tr><td>Paid</td><td style="text-align:right">${fmtCur(i.amountPaid||0,i.currency)}</td></tr>
+  <tr><td><b>Balance due</b></td><td style="text-align:right"><b>${fmtCur(invoiceBalance(i),i.currency)}</b></td></tr></table>
+  ${i.currency&&i.currency!==db.currency?`<p style="margin-top:16px;color:#555">Exchange rate: 1 ${i.currency} = ${i.exchangeRate} ${db.currency} · Total in ${db.currency}: ${fmt(baseOf(i))}</p>`:""}
   <p style="margin-top:32px;color:#555">Thank you for your business.</p>`;
   window.print();
 }
@@ -1005,19 +1240,23 @@ function viewBills(){return`<h2 style="margin-bottom:16px">Bills & Expenses</h2>
   ${db.vendors.map(v=>`<option value="${v.id}">${esc(v.name)}</option>`).join("")}</select>
   <input id="billName" placeholder="Bill name">
   <input id="billCat" placeholder="Category" value="Utilities" style="width:150px">
-  <input id="billAmount" type="number" placeholder="Amount (if no line items)" style="width:210px">
+  <input id="billAmount" type="number" placeholder="Amount before tax (if no line items)" style="width:240px">
+  <label class="muted">Tax % <input id="billTax" type="number" value="0" style="width:90px"></label>
+  ${currencyOptions("billCurrency")}<label class="muted">Rate <input id="billRate" type="number" step="any" value="1" style="width:100px"></label>
   <label class="muted">Due <input id="billDue" type="date"></label></div>
   <p class="muted" style="margin-bottom:8px">Line items optional — if filled, total comes from items:</p>
   ${Array.from({length:billItemCount},(_,i)=>itemRow("bill",i)).join("")}
   <div class="row"><button class="btn ghost" onclick="addItemLine('bill')">+ Add line item</button>
   <button class="btn" onclick="addBill()">Add bill</button></div>
-  <p class="muted" style="margin-top:10px">Creating a bill posts Dr Expense / Cr Accounts Payable. Payment posts Dr AP / Cr Cash.</p></div>
+  <p class="muted" style="margin-top:10px">Creating a bill posts Dr Expense (+ Dr Tax Receivable for input tax) / Cr Accounts Payable, in ${db.currency}. Payment posts Dr AP / Cr Cash.</p></div>
   <div class="panel"><table><tr><th>Bill</th><th>Vendor</th><th>Total</th><th>Paid</th><th>Balance</th><th>Due</th><th>Status</th><th></th></tr>
   ${db.bills.map(b=>{const st=billStatus(b);const vend=db.vendors.find(v=>v.id===b.vendorId);
   return`<tr><td><b>${esc(b.name)}</b>${b.items&&b.items.length?`<br><small class="muted">${b.items.map(x=>esc(x.desc)+" ×"+x.qty).join(", ")}</small>`:""}</td>
-  <td>${esc(vend?vend.name:"—")}</td><td><b>${fmt(b.amount)}</b></td><td>${fmt(b.amountPaid||0)}</td>
-  <td><b>${fmt(billBalance(b))}</b></td><td>${b.due}</td><td><span class="badge ${st}">${st}</span></td>
-  <td><div class="row">${st!=="paid"?`<button class="btn small" onclick="recordPayment('bill','${b.id}')">Record payment</button>`:""}
+  <td>${esc(vend?vend.name:"—")}</td><td><b>${fmtCur(b.amount,b.currency)}</b>${b.taxPercent?`<br><small class="muted">incl. ${b.taxPercent}% tax</small>`:""}${b.currency&&b.currency!==db.currency?`<br><small class="muted">= ${fmt(baseOf(b))}</small>`:""}</td>
+  <td>${fmtCur(b.amountPaid||0,b.currency)}</td>
+  <td><b>${fmtCur(billBalance(b),b.currency)}</b></td><td>${b.due}</td><td><span class="badge ${st}">${st}</span></td>
+  <td><div class="row"><button class="btn ghost small" onclick="manageAttachments('bill','${b.id}')">📎 Receipts (${attachCount("bill",b.id)})</button>
+  ${st!=="paid"?`<button class="btn small" onclick="recordPayment('bill','${b.id}')">Record payment</button>`:""}
   <button class="btn ghost small" onclick="editBill('${b.id}')">Edit</button>
   <button class="btn ghost small" onclick="delBill('${b.id}')">Delete</button></div></td></tr>`}).join("")
   ||'<tr><td colspan="8" class="muted">No bills yet</td></tr>'}
@@ -1031,14 +1270,19 @@ async function addBill(){
   if(!name)return toast("Bill name needed");
   if(!$("billDue").value)return toast("Due date is required — pick a date");
   const items=readItems("bill",billItemCount);
-  const amount=items.length?invoiceTotals(items,0,0).total:parseFloat($("billAmount").value);
-  if(!amount||amount<=0)return toast("Amount or line items needed");
+  const subtotal=items.length?invoiceTotals(items,0,0).total:parseFloat($("billAmount").value);
+  if(!subtotal||subtotal<=0)return toast("Amount or line items needed");
+  const taxPercent=parseFloat($("billTax").value)||0;
+  const amount=billTotals(subtotal,taxPercent).total;
+  const cur=readCurrency("bill");
   const bill={id:uid(),name,vendorId,amount,due:$("billDue").value,status:"pending",
-    amountPaid:0,cat:$("billCat").value.trim()||"Utilities",journalId:null,items};
+    amountPaid:0,cat:$("billCat").value.trim()||"Utilities",journalId:null,items,taxPercent,issueDate:today(),
+    ...cur,baseAmount:convertAmount(amount,cur.currency,cur.exchangeRate)};
   bill.status=billStatus(bill);
   try{
     const saved=await addRow("bills",bill,"bills",true);
-    Object.assign(saved,{items,amountPaid:0,vendorId,cat:bill.cat});
+    Object.assign(saved,{items,amountPaid:0,vendorId,cat:bill.cat,taxPercent,issueDate:bill.issueDate,
+      currency:cur.currency,exchangeRate:cur.exchangeRate,baseAmount:bill.baseAmount});
     saved.items=await saveItems("bill_items","bill_id",saved.id,items);
     const je=await billJournal(saved);saved.journalId=je.id;
     if(cloud()&&PHASE2)await cloudUpdate("bills",saved.id,{journal_entry_id:je.id});
@@ -1051,16 +1295,24 @@ async function editBill(id){
   const cat=prompt("Category",b.cat||"Utilities");if(cat===null)return;
   const due=prompt("Due date (YYYY-MM-DD)",b.due);
   if(!/^\d{4}-\d{2}-\d{2}$/.test(due||""))return toast("Valid due date needed");
+  const taxPercent=parseFloat(prompt("Tax % (input tax)",b.taxPercent||0));
+  if(isNaN(taxPercent)||taxPercent<0)return toast("Valid tax % needed");
+  const currency=(prompt("Currency: PKR, USD, EUR or GBP",b.currency||db.currency)||"").toUpperCase();
+  if(!["PKR","USD","EUR","GBP"].includes(currency))return toast("Invalid currency");
+  const exchangeRate=currency===db.currency?1:parseFloat(prompt("Exchange rate ("+db.currency+" per 1 "+currency+")",b.exchangeRate||rateFor(currency)));
+  if(!(exchangeRate>0))return toast("Valid exchange rate needed");
   let items=b.items&&b.items.length?b.items:[];
-  let amount=b.amount;
+  let subtotal=items.length?invoiceTotals(items,0,0).total:round2(b.amount-billTaxPortion(b));
   if(!items.length){
-    amount=parseFloat(prompt("Amount",b.amount));
-    if(!amount||amount<=0)return toast("Valid amount needed");
+    subtotal=parseFloat(prompt("Amount before tax",subtotal));
+    if(!subtotal||subtotal<=0)return toast("Valid amount needed");
   }
+  const amount=billTotals(subtotal,taxPercent).total;
   if(amount<(+b.amountPaid||0))return toast("Amount is less than already paid",true);
   try{
     if(b.journalId){await deleteJournal(b.journalId);b.journalId=null}
-    Object.assign(b,{name:name.trim(),cat:cat.trim()||"Utilities",due,amount});
+    Object.assign(b,{name:name.trim(),cat:cat.trim()||"Utilities",due,amount,taxPercent,
+      currency,exchangeRate,baseAmount:convertAmount(amount,currency,exchangeRate)});
     const je=await billJournal(b);b.journalId=je.id;
     b.status=billStatus(b);
     if(cloud())await cloudUpdate("bills",id,MAP.bills.from(b));
@@ -1115,10 +1367,10 @@ async function addRecurring(){
     amount,frequency:$("recFreq").value,nextDate:$("recNext").value,active:true};
   try{
     if(cloud()&&PHASE2){const{data,error}=await sb.from("recurring_templates").insert({
-      owner_id:user.id,name:obj.name,tx_type:obj.type,category:obj.cat,amount,
+      owner_id:wsId(),name:obj.name,tx_type:obj.type,category:obj.cat,amount,
       frequency:obj.frequency,next_date:obj.nextDate,active:true}).select().single();
       if(error)throw error;obj.id=data.id}
-    db.recurring.push(obj);
+    db.recurring.push(obj);logAudit("create","recurring_templates",obj.name,obj.id);
   }catch(e){return fail(e)}
   save();render();toast("Recurring template added")}
 async function toggleRecurring(id){
@@ -1184,7 +1436,7 @@ function viewReconcile(){
   ||'<p class="muted">All statement lines matched</p>'}</div>
   <div class="panel"><h2>Unreconciled transactions (${r.unmatchedTx.length})</h2>
   ${r.unmatchedTx.slice(0,20).map(t=>`<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid #173528">
-  <span>${t.date} — ${esc(t.desc)}</span><b class="${t.type==="income"?"up":"down"}">${t.type==="income"?"+":"−"}${fmt(t.amount)}</b></div>`).join("")
+  <span>${t.date} — ${esc(t.desc)}</span><b class="${t.type==="income"?"up":"down"}">${t.type==="income"?"+":"−"}${fmt(baseOf(t))}</b></div>`).join("")
   ||'<p class="muted">All transactions reconciled</p>'}</div></div>`:""}`;
 }
 function readReconFile(input){
@@ -1220,8 +1472,8 @@ function agedReport(){
     list.forEach(x=>{if(skipFn(x))return;const bal=balanceFn(x);if(bal>0)m[agedBucket(x.due,today())]+=bal});
     return m;
   };
-  const rec=calc(db.invoices,invoiceBalance,i=>invoiceStatus(i)==="draft");
-  const pay=calc(db.bills,billBalance,()=>false);
+  const rec=calc(db.invoices,i=>baseBalance(i,invoiceBalance(i)),i=>invoiceStatus(i)==="draft");
+  const pay=calc(db.bills,b=>baseBalance(b,billBalance(b)),()=>false);
   const table=(title,m)=>`<div class="panel"><h2>${title}</h2><table>
     ${buckets.map(([k,label])=>`<tr><td>${label}</td>
     <td style="text-align:right" class="${k!=="current"&&m[k]>0?"down":""}"><b>${fmt(round2(m[k]))}</b></td></tr>`).join("")}
@@ -1231,7 +1483,7 @@ function agedReport(){
 }
 
 function viewBudgets(){
-  const spent=c=>sum(db.transactions.filter(t=>t.type==="expense"&&t.cat===c),t=>t.amount);
+  const spent=c=>sum(db.transactions.filter(t=>t.type==="expense"&&t.cat===c),t=>baseOf(t));
   return`<h2 style="margin-bottom:16px">Budgets</h2>
   <div class="panel" style="margin-top:0"><h2>Add budget</h2><div class="row">
   <input id="budCat" placeholder="Category"><input id="budLimit" type="number" placeholder="Monthly limit">
@@ -1284,9 +1536,9 @@ async function addChartAccount(){
   const obj={id:uid(),code,name,type:$("caType").value,normal:$("caNormal").value};
   try{
     if(cloud()){const{data,error}=await sb.from("chart_accounts")
-      .insert({owner_id:user.id,code,name,account_type:obj.type,normal_balance:obj.normal}).select().single();
+      .insert({owner_id:wsId(),code,name,account_type:obj.type,normal_balance:obj.normal}).select().single();
       if(error)throw error; obj.id=data.id}
-    db.chartAccounts.push(obj);
+    db.chartAccounts.push(obj);logAudit("create","chart_accounts",obj.code+" "+obj.name,obj.id);
   }catch(e){return fail(e)}
   save();render();toast("Chart account added")}
 async function editChartAccount(id){const a=chartById(id);if(!a)return;
@@ -1432,10 +1684,10 @@ function accountingReports(){
 
 function viewReports(){
   const byMonth={};db.transactions.forEach(t=>{const k=t.date.slice(0,7);
-    byMonth[k]=byMonth[k]||{inc:0,exp:0};byMonth[k][t.type==="income"?"inc":"exp"]+=t.amount});
-  const byCat={};db.transactions.filter(t=>t.type==="expense").forEach(t=>byCat[t.cat]=(byCat[t.cat]||0)+t.amount);
+    byMonth[k]=byMonth[k]||{inc:0,exp:0};byMonth[k][t.type==="income"?"inc":"exp"]+=baseOf(t)});
+  const byCat={};db.transactions.filter(t=>t.type==="expense").forEach(t=>byCat[t.cat]=(byCat[t.cat]||0)+baseOf(t));
   const top=Object.entries(byCat).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  return`<h2 style="margin-bottom:16px">Reports</h2>${accountingReports()}${agedReport()}
+  return`<h2 style="margin-bottom:16px">Reports</h2>${accountingReports()}${taxReportPanel()}${agedReport()}
   <div class="panel" style="margin-top:0"><div class="row" style="justify-content:space-between">
   <h2 style="margin:0">Monthly summary</h2><button class="btn" onclick="exportCSV()">Export CSV</button></div>
   <table style="margin-top:12px"><tr><th>Month</th><th>Income</th><th>Expenses</th><th>Profit</th></tr>
@@ -1446,13 +1698,14 @@ function viewReports(){
   ${top.map(([c,v])=>`<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid #173528">
   <span>${esc(c)}</span><b>${fmt(v)}</b></div>`).join("")||'<p class="muted">No expenses yet</p>'}</div></div>`}
 function exportCSV(){
-  const rows=[["date","description","category","type","amount","account"],
-   ...db.transactions.map(t=>[t.date,t.desc,t.cat,t.type,t.amount,t.account||""])];
+  const rows=[["date","description","category","type","amount","currency","exchange_rate","base_amount_"+db.currency,"account"],
+   ...db.transactions.map(t=>[t.date,t.desc,t.cat,t.type,t.amount,t.currency||db.currency,t.exchangeRate||1,baseOf(t),t.account||""])];
   const csv=rows.map(r=>r.map(x=>'"'+String(x).replace(/"/g,'""')+'"').join(",")).join("\n");
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));
   a.download="finance-transactions.csv";a.click();toast("CSV downloaded")}
-function viewTax(){const T=totals();return`<h2 style="margin-bottom:16px">Tax Estimate</h2>
+function viewTax(){const T=totals();return`<h2 style="margin-bottom:16px">Tax</h2>${taxReportPanel()}
+  <h2 style="margin:22px 0 16px">Tax Estimate</h2>
   <div class="panel" style="margin-top:0"><p class="muted" style="margin-bottom:14px">Simple estimate only — not tax advice. Adjust the numbers to see the result live.</p>
   <div class="row"><label>Annual income<br><input id="taxIncome" type="number" value="${T.inc}" oninput="calcTax()"></label>
   <label>Deductions<br><input id="taxDed" type="number" value="0" oninput="calcTax()"></label>
@@ -1500,29 +1753,218 @@ async function delEmp(id){
   if(!confirm("Delete this employee?"))return;
   try{if(cloud())await cloudDelete("payroll",id)}catch(e){return fail(e)}
   db.employees=db.employees.filter(e=>e.id!==id);save();render();toast("Employee deleted")}
-function viewSettings(){return`<h2 style="margin-bottom:16px">Settings</h2>
-  <div class="panel" style="margin-top:0"><h2>Currency</h2><div class="row">
-  <select id="curSel" onchange="setCurrency(this.value)">
-  ${["PKR","USD","EUR","GBP"].map(c=>`<option ${db.currency===c?"selected":""}>${c}</option>`).join("")}</select>
-  <span class="muted">All amounts reformat instantly. Values are not converted, only the symbol changes.</span></div></div>
+function viewSettings(){
+  const shared=myMemberships.length>0;
+  return`<h2 style="margin-bottom:16px">Settings</h2>
+  <div class="panel" style="margin-top:0"><h2>Base currency & exchange rates</h2><div class="row">
+  <label class="muted">Base currency <select id="curSel" onchange="setCurrency(this.value)">
+  ${["PKR","USD","EUR","GBP"].map(c=>`<option ${db.currency===c?"selected":""}>${c}</option>`).join("")}</select></label>
+  <span class="muted">Reports, journals and totals are in base currency. Foreign entries convert at their stored rate.</span></div>
+  <div class="row" style="margin-top:14px">
+  ${["PKR","USD","EUR","GBP"].map(c=>`<label class="muted">1 ${c} = <input id="rate_${c}" class="rateInput" type="number" step="any"
+    value="${c===db.currency?1:(db.rates&&db.rates[c]||DEFAULT_RATES[c])}" style="width:110px" ${c===db.currency?"disabled":""}> ${db.currency}</label>`).join("")}
+  <button class="btn" onclick="saveRates()">Save rates</button></div>
+  <p class="muted" style="margin-top:10px">Manual rates — update them yourself; no live rate feed is connected. Changing base currency does not auto-convert old entries or rates: review rates after switching. ${myRole!=="admin"&&cloud()?"Only admin can change currency/rates.":""}</p></div>
+  ${shared?`<div class="panel"><h2>Workspace</h2>
+  <p class="muted" style="margin-bottom:12px">You are a team member in ${myMemberships.length} shared workspace(s). Current: <b>${workspaceId===user.id?"your workspace (admin)":esc(workspaceOwnerEmail)+" ("+myRole+")"}</b></p>
+  <div class="row"><button class="btn ghost" onclick="switchWorkspace('${user.id}')">My workspace</button>
+  ${myMemberships.map(m=>`<button class="btn ghost" onclick="switchWorkspace('${m.owner_id}')">${esc(m.owner_email||"Shared workspace")} (${m.role})</button>`).join("")}
+  </div></div>`:""}
   <div class="panel"><h2>Data</h2><div class="row">
   <button class="btn" onclick="deleteAllEntries()">Delete all my entries</button>
   <button class="btn ghost" onclick="exportCSV()">Export transactions CSV</button></div>
-  <p class="muted" style="margin-top:12px">${cloud()?"Data lives in your Supabase database, scoped to your login. Clearing deletes all your entries.":"Login first — your data lives in the database."}</p></div>`}
-async function setCurrency(c){const prev=db.currency;db.currency=c;
-  if(cloud()){const{error}=await sb.from("profiles").update({currency:c}).eq("id",user.id);
+  <p class="muted" style="margin-top:12px">${cloud()?"Data lives in your Supabase database, scoped to this workspace. Deleting removes all entries in this workspace (admin only).":"Login first — your data lives in the database."}</p></div>`}
+async function saveRates(){
+  if(cloud()&&myRole!=="admin")return toast("Only admin can change exchange rates",true);
+  const rates={...db.rates};
+  for(const c of["PKR","USD","EUR","GBP"]){
+    if(c===db.currency){rates[c]=1;continue}
+    const v=parseFloat($("rate_"+c).value);
+    if(!(v>0))return toast("Valid rate needed for "+c,true);
+    rates[c]=v;
+  }
+  if(cloud()){
+    if(!PHASE3)return toast("Run supabase-schema-v4.sql first, then refresh",true);
+    const{error}=await sb.from("profiles").update({exchange_rates:rates}).eq("id",wsId());
+    if(error)return fail(error);
+  }
+  db.rates=rates;save();render();toast("Exchange rates saved")}
+async function setCurrency(c){
+  if(cloud()&&myRole!=="admin")return toast("Only admin can change base currency",true);
+  const prev=db.currency;db.currency=c;db.rates[c]=1;
+  if(cloud()){const{error}=await sb.from("profiles").update({currency:c}).eq("id",wsId());
     if(error){db.currency=prev;return fail(error)}}
-  save();render();toast("Currency: "+c)}
+  save();render();toast("Base currency: "+c+" — review exchange rates below")}
 async function deleteAllEntries(){
+  if(cloud()&&myRole!=="admin")return toast("Only admin can delete all entries",true);
   if(cloud()){
     if(!confirm("Delete ALL your finance entries from the database?"))return;
     try{
-      for(const t of [...(PHASE2?["payments","invoice_items","bill_items","recurring_templates"]:[]),"journal_lines","journal_entries",...Object.keys(MAP)]){
-        const{error}=await sb.from(t).delete().eq("owner_id",user.id);if(error)throw error}}
+      for(const t of [...(PHASE3?["attachments"]:[]),...(PHASE2?["payments","invoice_items","bill_items","recurring_templates"]:[]),"journal_lines","journal_entries",...Object.keys(MAP)]){
+        const{error}=await sb.from(t).delete().eq("owner_id",wsId());if(error)throw error}}
     catch(e){return fail(e)}
-    db={...emptyDb(),currency:db.currency,chartAccounts:db.chartAccounts,customers:db.customers,vendors:db.vendors};render();toast("All entries deleted (chart + customers/vendors kept)");return}
-  db={...emptyDb(),currency:db.currency,chartAccounts:db.chartAccounts,customers:db.customers,vendors:db.vendors};
+    db={...emptyDb(),currency:db.currency,rates:db.rates,chartAccounts:db.chartAccounts,customers:db.customers,vendors:db.vendors,auditLog:db.auditLog,teamMembers:db.teamMembers};
+    logAudit("delete","workspace","Delete all entries",wsId());render();toast("All entries deleted (chart, customers/vendors, team + audit kept)");return}
+  db={...emptyDb(),currency:db.currency,rates:db.rates,chartAccounts:db.chartAccounts,customers:db.customers,vendors:db.vendors,auditLog:db.auditLog};
   save();render();toast("Cleared — add your own entries")}
+/* ---------- Phase 3: Team, Audit Log, Attachments ---------- */
+function phase3Notice(){
+  return PHASE3?"":'<div class="banner"><b>Phase 3 database tables missing.</b> Run supabase-schema-v4.sql in Supabase SQL Editor, then refresh.</div>';
+}
+function viewTeam(){
+  if(cloud()&&myRole!=="admin")return`<h2 style="margin-bottom:16px">Team</h2><div class="panel" style="margin-top:0">
+    <p class="muted">Team management is admin-only. Your role in this workspace: <b>${myRole}</b>.</p></div>`;
+  const list=db.teamMembers||[];
+  return`<h2 style="margin-bottom:16px">Team & Roles</h2>${phase3Notice()}
+  <div class="panel" style="margin-top:0"><h2>Invite team member</h2><div class="row">
+  <input id="teamEmail" type="email" placeholder="Member email" style="flex:1;min-width:220px">
+  <select id="teamRole"><option value="accountant">Accountant — read/write entries</option>
+  <option value="viewer">Viewer — read-only</option>
+  <option value="admin">Admin — full incl. delete</option></select>
+  <button class="btn" onclick="inviteTeam()">Invite</button></div>
+  <p class="muted" style="margin-top:10px"><b>No invite email is sent</b> (no email service connected). Share this dashboard link yourself:
+  <b>${esc(location.href)}</b> — the member registers/logs in with the invited email, then this workspace appears under Settings → Workspace.
+  Until then the invite stays <b>pending</b>. You (workspace owner) always keep full admin access.</p></div>
+  <div class="panel"><h2>Members (${list.length})</h2>
+  <table><tr><th>Email</th><th>Role</th><th>Status</th><th>Invited</th><th></th></tr>
+  ${list.map(m=>`<tr><td><b>${esc(m.email)}</b></td>
+  <td><select onchange="changeTeamRole('${m.id}',this.value)">
+    ${["admin","accountant","viewer"].map(r=>`<option value="${r}" ${m.role===r?"selected":""}>${r}</option>`).join("")}</select></td>
+  <td><span class="badge ${m.status==="active"?"paid":"pending"}">${m.status}</span></td>
+  <td>${m.at?String(m.at).slice(0,10):""}</td>
+  <td><button class="btn ghost small" onclick="removeTeam('${m.id}')">Remove</button></td></tr>`).join("")
+  ||'<tr><td colspan="5" class="muted">No team members yet — invite by email above.</td></tr>'}
+  </table></div>`;
+}
+async function inviteTeam(){
+  if(!cloud())return toast("Login first — team invites need the live database",true);
+  if(!PHASE3)return toast("Run supabase-schema-v4.sql first, then refresh",true);
+  const email=$("teamEmail").value.trim().toLowerCase(),role=$("teamRole").value;
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return toast("Valid email needed",true);
+  if(email===(user.email||"").toLowerCase())return toast("That is your own email — you are already admin",true);
+  if((db.teamMembers||[]).some(m=>m.email.toLowerCase()===email))return toast("Already invited",true);
+  try{
+    const{data,error}=await sb.from("team_members").insert({owner_id:wsId(),owner_email:user.email,
+      email,role,status:"pending",invited_by:user.id}).select().single();
+    if(error)throw error;
+    db.teamMembers.push({id:data.id,email:data.email,role:data.role,status:data.status,
+      memberUserId:data.member_user_id,at:data.created_at});
+    logAudit("create","team_members","Invited "+email+" as "+role,data.id);
+  }catch(e){return fail(e)}
+  render();toast("Invite saved (pending) — share the dashboard link with "+email+" yourself, no email was sent")}
+async function changeTeamRole(id,role){
+  try{
+    const{error}=await sb.from("team_members").update({role}).eq("id",id);
+    if(error)throw error;
+    const m=db.teamMembers.find(x=>x.id===id);if(m)m.role=role;
+    logAudit("update","team_members",(m?m.email:"")+" role → "+role,id);
+  }catch(e){render();return fail(e)}
+  render();toast("Role updated")}
+async function removeTeam(id){
+  const m=(db.teamMembers||[]).find(x=>x.id===id);
+  if(!confirm("Remove "+(m?m.email:"this member")+" from the team? They lose access to this workspace."))return;
+  try{
+    const{error}=await sb.from("team_members").delete().eq("id",id);
+    if(error)throw error;
+    db.teamMembers=db.teamMembers.filter(x=>x.id!==id);
+    logAudit("delete","team_members","Removed "+(m?m.email:""),id);
+  }catch(e){return fail(e)}
+  render();toast("Team member removed")}
+function viewAudit(){
+  const entities=[...new Set((db.auditLog||[]).map(a=>a.entity))].sort();
+  return`<h2 style="margin-bottom:16px">Audit Log</h2>${phase3Notice()}
+  <div class="panel" style="margin-top:0"><div class="row" style="margin-bottom:12px">
+  <input id="auditSearch" placeholder="Search summary or user..." oninput="filterAudit()" style="flex:1">
+  <select id="auditEntityF" onchange="filterAudit()"><option value="">All entities</option>
+  ${entities.map(e=>`<option>${esc(e)}</option>`).join("")}</select>
+  <select id="auditActionF" onchange="filterAudit()"><option value="">All actions</option>
+  <option>create</option><option>update</option><option>delete</option></select></div>
+  <div id="auditList">${auditTable(db.auditLog||[])}</div>
+  <p class="muted" style="margin-top:10px">Logged from the app after each successful change (who, what, when). Latest 500 shown.</p></div>`;
+}
+function auditTable(list){
+  return`<table><tr><th>When</th><th>User</th><th>Action</th><th>Entity</th><th>Summary</th></tr>
+  ${list.map(a=>`<tr><td>${a.at?String(a.at).replace("T"," ").slice(0,16):""}</td>
+  <td>${esc(a.actorEmail||"")}</td>
+  <td><span class="badge ${a.action==="delete"?"overdue":a.action==="create"?"paid":"pending"}">${esc(a.action)}</span></td>
+  <td>${esc(a.entity)}</td><td>${esc(a.summary||"")}</td></tr>`).join("")
+  ||'<tr><td colspan="5" class="muted">No audit entries yet — changes you make will appear here.</td></tr>'}</table>`;
+}
+function filterAudit(){
+  const q=($("auditSearch").value||"").toLowerCase(),en=$("auditEntityF").value,ac=$("auditActionF").value;
+  $("auditList").innerHTML=auditTable((db.auditLog||[]).filter(a=>
+    (!q||(a.summary||"").toLowerCase().includes(q)||(a.actorEmail||"").toLowerCase().includes(q))&&
+    (!en||a.entity===en)&&(!ac||a.action===ac)));
+}
+/* Attachments: Supabase Storage bucket "receipts", path workspaceId/entityType/entityId/file */
+let attachCtx=null;
+function attachCount(type,id){return (db.attachments||[]).filter(a=>a.entityType===type&&a.entityId===id).length}
+function attachLabel(type,id){
+  if(type==="transaction"){const t=db.transactions.find(x=>x.id===id);return t?"Transaction: "+t.desc:"Transaction"}
+  if(type==="invoice"){const i=db.invoices.find(x=>x.id===id);return i?"Invoice: "+i.client:"Invoice"}
+  const b=db.bills.find(x=>x.id===id);return b?"Bill: "+b.name:"Bill";
+}
+function manageAttachments(type,id){
+  attachCtx={type,id};
+  $("attachFor").textContent=attachLabel(type,id)+(canWrite()?"":" — read-only (viewer)");
+  renderAttachList();
+  $("attachFile").style.display=canWrite()?"":"none";
+  $("attachModal").classList.add("open");
+}
+function closeAttachments(){$("attachModal").classList.remove("open");attachCtx=null;render()}
+function renderAttachList(){
+  if(!attachCtx)return;
+  const list=(db.attachments||[]).filter(a=>a.entityType===attachCtx.type&&a.entityId===attachCtx.id);
+  $("attachList").innerHTML=list.length?list.map(a=>`<div class="row" style="justify-content:space-between;padding:9px 0;border-bottom:1px solid #173528">
+    <span>📎 <b>${esc(a.fileName)}</b><br><small class="muted">${a.size?Math.round(a.size/1024)+" KB · ":""}${a.at?String(a.at).slice(0,10):""}</small></span>
+    <span class="row"><button class="btn ghost small" onclick="viewAttachment('${a.id}')">View</button>
+    ${canDelete()?`<button class="btn ghost small" onclick="deleteAttachment('${a.id}')">Delete</button>`:""}</span></div>`).join("")
+    :'<p class="muted">No receipts attached yet.</p>';
+}
+async function uploadAttachment(input){
+  const f=input.files&&input.files[0];if(!f||!attachCtx)return;
+  if(!cloud()){input.value="";return toast("Login first — receipts need the live database/storage",true)}
+  if(!PHASE3){input.value="";return toast("Run supabase-schema-v4.sql first (creates receipts bucket), then refresh",true)}
+  if(f.size>5*1024*1024){input.value="";return toast("File too large — max 5 MB",true)}
+  if(!/^(image\/|application\/pdf)/.test(f.type)){input.value="";return toast("Only image or PDF files",true)}
+  const safe=f.name.replace(/[^a-zA-Z0-9._-]/g,"_");
+  const path=wsId()+"/"+attachCtx.type+"/"+attachCtx.id+"/"+Date.now()+"_"+safe;
+  try{
+    const up=await sb.storage.from("receipts").upload(path,f,{contentType:f.type});
+    if(up.error)throw up.error;
+    const{data,error}=await sb.from("attachments").insert({owner_id:wsId(),
+      entity_type:attachCtx.type,entity_id:attachCtx.id,file_name:f.name,storage_path:path,
+      mime_type:f.type,size_bytes:f.size,uploaded_by:user.id}).select().single();
+    if(error){await sb.storage.from("receipts").remove([path]);throw error}
+    db.attachments.unshift({id:data.id,entityType:data.entity_type,entityId:data.entity_id,
+      fileName:data.file_name,path:data.storage_path,mime:data.mime_type,size:+data.size_bytes,at:data.created_at});
+    logAudit("create","attachments",f.name+" → "+attachLabel(attachCtx.type,attachCtx.id),data.id);
+  }catch(e){
+    input.value="";
+    if(/bucket/i.test(e.message||""))return toast("Storage bucket 'receipts' missing — run supabase-schema-v4.sql, then refresh",true);
+    return fail(e);
+  }
+  input.value="";renderAttachList();toast("Receipt uploaded")}
+async function viewAttachment(id){
+  const a=(db.attachments||[]).find(x=>x.id===id);if(!a)return;
+  if(!cloud())return toast("Login first",true);
+  const{data,error}=await sb.storage.from("receipts").createSignedUrl(a.path,3600);
+  if(error)return toast("Could not open file: "+error.message,true);
+  window.open(data.signedUrl,"_blank");
+}
+async function deleteAttachment(id){
+  if(!canDelete())return toast("Only admin can delete attachments",true);
+  const a=(db.attachments||[]).find(x=>x.id===id);if(!a)return;
+  if(!confirm("Delete receipt "+a.fileName+"?"))return;
+  try{
+    const rm=await sb.storage.from("receipts").remove([a.path]);
+    if(rm.error)throw rm.error;
+    const{error}=await sb.from("attachments").delete().eq("id",id);
+    if(error)throw error;
+    db.attachments=db.attachments.filter(x=>x.id!==id);
+    logAudit("delete","attachments",a.fileName,id);
+  }catch(e){return fail(e)}
+  renderAttachList();toast("Receipt deleted")}
 $("globalSearch").addEventListener("input",e=>{const q=e.target.value.trim();
   if(q){view="transactions";render();$("txSearch").value=q;filterTx()}});
 $("bell").onclick=()=>toast(db.bills.filter(b=>billStatus(b)!=="paid").length+" unpaid bills · "+

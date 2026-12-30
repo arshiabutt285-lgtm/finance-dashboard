@@ -117,3 +117,57 @@ Reports mein **Aged Receivables / Aged Payables** buckets
   line items edit karne ke liye invoice delete karke dobara banao.
 - Delete invoice/bill us ke payments aur journals bhi delete karta hai (confirmation ke baad).
 - "Delete all my entries" chart accounts aur customers/vendors ko rehne deta hai.
+
+## Phase 3 — Team/Roles, Audit Log, Attachments, Multi-Currency, Tax Report (v4)
+
+Naye modules: **Team** (admin only), **Audit Log**. Transactions/Invoices/Bills par
+**📎 Receipts** attachments. Har entry par currency (PKR/USD/EUR/GBP) + exchange rate,
+reports/journal base currency mein. Bills par tax % (input tax), Reports/Tax mein
+**Tax Report**: output tax − input tax = net payable.
+
+### Upgrade steps (existing live dashboard ke liye)
+1. Supabase → **SQL Editor** → `supabase-schema-v4.sql` ka poora content paste karke **Run** karo.
+   (Nayi tables: `team_members`, `audit_log`, `attachments`. Currency/tax columns add hotay hain,
+   purani entries base currency rate 1 par backfill hoti hain. Private Storage bucket
+   **`receipts`** bhi SQL se ban jata hai. Purana data delete nahi hota. Safe to re-run.)
+2. Naya `index.html` deploy karo (GitHub push → Vercel auto-deploy), hard refresh karo.
+3. Login karo — header mein role badge ayega (`admin · your workspace`).
+
+### Team / roles — zaroori baatein
+- **Owner hamesha admin hai** apne workspace mein; RLS owner ko kabhi lock out nahi karta.
+- Invite: Team module mein email + role daalo. **Koi invite email nahi jati** (email service
+  connected nahi) — dashboard ka link member ko khud bhejo. Member usi email se
+  register/login kare to invite pending → active ho jata hai, aur shared workspace
+  **Settings → Workspace** se khulta hai.
+- Roles: **admin** full (delete + team), **accountant** read/write entries (business records
+  delete nahi kar sakta; journal/item lines sirf edit-repost ke liye delete hoti hain),
+  **viewer** read-only (add/edit/delete buttons hidden + database bhi block karta hai).
+- Har row ka `owner_id` workspace owner hai; member ki entries bhi owner ke workspace mein
+  save hoti hain. `profiles.role` sirf current workspace ke role ka mirror hai —
+  asal permission `team_members` + RLS se ati hai.
+- ⚠️ Team/RLS live par abhi test nahi hua — pehle ek test email invite karke viewer aur
+  accountant dono login se check karo ke data dikhta hai, viewer kuch change nahi kar sakta,
+  aur owner ka apna data bilkul waisa hi hai.
+
+### Test checklist
+1. **Team**: test email ko viewer invite karo → us email se register/login → Settings →
+   Workspace se shared workspace kholo → data dikhe, add/edit/delete buttons na hon.
+   Phir role accountant karo (owner login se) → entry add ho, delete button na ho.
+2. **Audit Log**: entry add/edit/delete karo → Audit Log mein user, action, entity, time aye.
+   Entity/action filter aur search check karo.
+3. **Receipts**: kisi transaction/invoice/bill par 📎 Receipts → image/PDF (max 5 MB)
+   upload → View signed link se khule → admin delete kare. Bucket missing ho to
+   v4 SQL run karne ka message ayega.
+4. **Multi-currency**: Settings mein rates set karo (1 USD = kitne base). USD invoice banao
+   rate ke saath → journal/reports base currency mein converted, invoice par dono amounts.
+   Agent Entry: `client ne 500 dollar bheje` → USD entry rate ke saath convert hogi.
+5. **Tax**: tax % wala invoice Send karo + tax % wala bill banao → Reports/Tax mein
+   output tax, input tax aur net payable month-wise check karo.
+
+### Notes
+- Exchange rates manual hain, live rate feed connected nahi. Base currency badalne se purani
+  entries/rates auto-convert nahi hotay — switch ke baad rates review karo.
+- Audit log app se likha jata hai har successful change ke baad; seedha database se ki gayi
+  changes audit mein nahi ayengi. Latest 500 entries dikhti hain.
+- Attachment delete sirf admin; upload admin/accountant; view sab roles (signed URL, 1 ghanta).
+- Tax report summary hai, tax filing nahi. Draft invoices output tax mein shamil nahi.
