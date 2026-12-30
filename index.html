@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Finance Dashboard — General</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{background:radial-gradient(900px 500px at 85% -10%,rgba(16,185,129,.22),transparent 60%),radial-gradient(700px 400px at 0% 110%,rgba(212,175,55,.14),transparent 60%),#07130f;color:#e8f5ee;min-height:100vh}
+.layout{display:flex;min-height:100vh}
+aside{width:248px;flex-shrink:0;background:#081a12;border-right:1px solid #1c4231;padding:22px 16px;position:sticky;top:0;height:100vh;overflow:auto}
+main{flex:1;min-width:0}
+.wrap{max-width:1400px;margin:0 auto;padding:24px 28px 60px}
+.topbar{display:flex;align-items:center;gap:14px;background:#0a1f16;border-bottom:1px solid #1c4231;padding:14px 28px;position:sticky;top:0;z-index:5}
+.topbar .search{flex:1;max-width:420px}
+.bell{position:relative;font-size:20px;cursor:pointer}.bell b{position:absolute;top:-7px;right:-9px;background:#fb7185;color:#fff;font-size:11px;border-radius:99px;padding:1px 6px}
+.avatar{width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#10b981,#d4af37);display:grid;place-items:center;font-weight:900;color:#06281b}
+.sidebtn{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:transparent;border:0;color:#cfe9da;padding:11px 13px;border-radius:11px;cursor:pointer;font-weight:700;margin-bottom:4px}
+.sidebtn:hover{background:#0f2a1e}.sidebtn.active{background:linear-gradient(135deg,#10b981,#0d9488);color:#fff}
+@media(max-width:860px){aside{width:72px}aside .lbl,aside .sub{display:none}.sidebtn{justify-content:center}}
+header{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.coin{width:54px;height:54px;border-radius:50%;background:linear-gradient(145deg,#f6d365,#d4af37 55%,#9a7b1e);display:grid;place-items:center;font-size:26px;font-weight:900;color:#3a2c05;box-shadow:0 0 28px rgba(212,175,55,.55);animation:spinCoin 3.2s ease-in-out infinite}
+@keyframes spinCoin{0%,100%{transform:rotateY(0) translateY(0)}50%{transform:rotateY(180deg) translateY(-5px)}}
+h1{font-size:28px} .sub{color:#9fc7b2;font-size:14px;margin-top:2px}
+.banner{margin:18px 0;padding:12px 16px;border:1px solid rgba(212,175,55,.5);background:rgba(212,175,55,.1);border-radius:12px;font-size:14px}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 22px}
+.tab{background:#0d2119;color:#cfe9da;border:1px solid #1e4634;padding:10px 16px;border-radius:999px;cursor:pointer;font-weight:700}
+.tab.active{background:linear-gradient(135deg,#10b981,#0d9488);color:#fff;border-color:transparent;box-shadow:0 6px 20px rgba(16,185,129,.35)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:16px}
+.card{background:linear-gradient(160deg,#0e241b,#0a1a13);border:1px solid #1c4231;border-radius:16px;padding:20px}
+.card h3{font-size:13px;color:#9fc7b2;text-transform:uppercase;letter-spacing:.08em}
+.big{font-size:29px;font-weight:900;margin-top:8px}
+.up{color:#34d399}.down{color:#fb7185}.gold{color:#e9c767}
+.two{display:grid;grid-template-columns:1.5fr 1fr;gap:16px;margin-top:16px}@media(max-width:900px){.two{grid-template-columns:1fr}}
+.panel{background:linear-gradient(160deg,#0e241b,#0a1a13);border:1px solid #1c4231;border-radius:16px;padding:20px;margin-top:16px}
+.panel h2{font-size:18px;margin-bottom:14px}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:10px 8px;border-bottom:1px solid #173528;text-align:left}th{color:#9fc7b2}
+input,select{background:#07130f;border:1px solid #24513c;color:#e8f5ee;border-radius:10px;padding:10px 12px}
+.btn{background:linear-gradient(135deg,#10b981,#0d9488);color:#fff;border:0;padding:10px 16px;border-radius:10px;font-weight:800;cursor:pointer}
+.btn.ghost{background:transparent;border:1px solid #24513c;color:#cfe9da}.btn.small{padding:6px 11px;font-size:13px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.badge{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:800}
+.paid{background:rgba(52,211,153,.18);color:#34d399}.pending{background:rgba(233,199,103,.18);color:#e9c767}.overdue{background:rgba(251,113,133,.18);color:#fb7185}
+.bar{height:10px;background:#123024;border-radius:99px;overflow:hidden;margin:8px 0 14px}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#10b981,#e9c767);border-radius:99px;transition:width .8s}
+.agent{border:1px solid rgba(212,175,55,.55);background:linear-gradient(160deg,rgba(212,175,55,.12),#0a1a13)}
+#agentSteps{line-height:1.9;font-size:14px;margin-top:12px;color:#cfe9da}
+.hidden{display:none}.muted{color:#9fc7b2;font-size:14px}
+.chartGlow{filter:drop-shadow(0 0 10px rgba(52,211,153,.45));animation:pulse 2.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.78}}
+footer{margin-top:34px;color:#7fa892;font-size:13px;text-align:center}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;place-items:center;z-index:20}
+.modal.open{display:grid}.modal .box{background:#0d2119;border:1px solid #1e4634;border-radius:16px;padding:26px;width:min(400px,92vw)}
+.modal .box input{width:100%;margin-bottom:12px}
+.toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#0d2b1e;border:1px solid #10b981;padding:12px 20px;border-radius:12px;display:none;z-index:9}
+</style></head><body><div class="layout">
+<aside>
+<div class="row" style="margin-bottom:22px"><div class="coin" style="width:44px;height:44px;font-size:21px">$</div>
+<div><b>Finance<span class="lbl"> Admin</span></b><p class="sub" style="font-size:12px">General Dashboard</p></div></div>
+<div id="sideNav"></div>
+<p class="sub" id="sideNote" style="margin-top:20px;font-size:12px">Sample / local-only data.<br>No login or database.</p>
+</aside>
+<main>
+<div class="topbar">
+<input class="search" id="globalSearch" placeholder="Search transactions, invoices, bills...">
+<span class="muted" id="topCurrency"></span>
+<div class="bell" id="bell" title="Notifications">🔔<b id="bellBadge">0</b></div>
+<div class="avatar" id="userAvatar">A</div><div><b style="font-size:14px" id="userName">Admin</b><p class="sub" style="font-size:12px" id="userRole">Administrator</p></div>
+<button class="btn ghost small" id="authBtn" onclick="authClick()">Login</button>
+</div>
+<div class="wrap">
+<div class="banner" id="modeBanner"><b>Sample data</b> — clear it in Settings and add your own entries. Stored only in this browser (localStorage). No bank connection.</div>
+<div id="view"></div>
+<footer id="footNote">Sample / local-only dashboard. Totals are computed from your entries; nothing is sent anywhere.</footer>
+</div></main></div><div class="modal" id="authModal"><div class="box">
+<h2 style="margin-bottom:6px">Login</h2>
+<p class="muted" style="margin-bottom:16px">Login to load your own finance data from the database. New here? Register first, confirm your email, then login.</p>
+<input id="authEmail" type="email" placeholder="Email">
+<input id="authPass" type="password" placeholder="Password">
+<div class="row"><button class="btn" onclick="doLogin()">Login</button>
+<button class="btn ghost" onclick="doRegister()">Register</button>
+<button class="btn ghost" onclick="doForgot()">Forgot password</button>
+<button class="btn ghost" onclick="closeAuth()">Close</button></div>
+</div></div>
+<div class="toast" id="toast"></div>
+<script>
+const KEY="finance-general-v1";
+const $=id=>document.getElementById(id);
+const uid=()=>Math.random().toString(36).slice(2,9);
+const today=()=>new Date().toISOString().slice(0,10);
+function monthOffset(n,day){const d=new Date();d.setMonth(d.getMonth()-n);d.setDate(day||10);return d.toISOString().slice(0,10)}
+function sample(){return{currency:"PKR",
+accounts:[{id:uid(),name:"Main Bank",type:"Bank",balance:845000},{id:uid(),name:"Cash",type:"Cash",balance:62000},{id:uid(),name:"Business Card",type:"Card",balance:-38500},{id:uid(),name:"Mobile Wallet",type:"Wallet",balance:27400}],
+transactions:[
+{id:uid(),date:monthOffset(5,8),desc:"Client project payment",cat:"Sales",type:"income",amount:320000,account:"Main Bank"},
+{id:uid(),date:monthOffset(5,15),desc:"Office rent",cat:"Rent",type:"expense",amount:85000,account:"Main Bank"},
+{id:uid(),date:monthOffset(4,6),desc:"Client project payment",cat:"Sales",type:"income",amount:285000,account:"Main Bank"},
+{id:uid(),date:monthOffset(4,18),desc:"Software subscriptions",cat:"Software",type:"expense",amount:24000,account:"Business Card"},
+{id:uid(),date:monthOffset(3,9),desc:"Consulting income",cat:"Services",type:"income",amount:410000,account:"Main Bank"},
+{id:uid(),date:monthOffset(3,20),desc:"Electricity bill",cat:"Utilities",type:"expense",amount:18500,account:"Cash"},
+{id:uid(),date:monthOffset(2,7),desc:"Client project payment",cat:"Sales",type:"income",amount:365000,account:"Main Bank"},
+{id:uid(),date:monthOffset(2,16),desc:"Marketing ads",cat:"Marketing",type:"expense",amount:46000,account:"Business Card"},
+{id:uid(),date:monthOffset(1,5),desc:"Consulting income",cat:"Services",type:"income",amount:440000,account:"Main Bank"},
+{id:uid(),date:monthOffset(1,14),desc:"Office rent",cat:"Rent",type:"expense",amount:85000,account:"Main Bank"},
+{id:uid(),date:monthOffset(0,4),desc:"Client project payment",cat:"Sales",type:"income",amount:390000,account:"Main Bank"},
+{id:uid(),date:monthOffset(0,9),desc:"Groceries and supplies",cat:"Food",type:"expense",amount:32750,account:"Cash"},
+{id:uid(),date:monthOffset(0,12),desc:"Internet bill",cat:"Utilities",type:"expense",amount:6500,account:"Mobile Wallet"}],
+invoices:[{id:uid(),client:"Alpha Studio",amount:180000,due:monthOffset(0,25),status:"pending"},{id:uid(),client:"Beta Traders",amount:95000,due:monthOffset(1,20),status:"overdue"},{id:uid(),client:"Gamma Labs",amount:240000,due:monthOffset(1,10),status:"paid"}],
+bills:[{id:uid(),name:"Electricity",amount:19200,due:monthOffset(0,22),status:"pending"},{id:uid(),name:"Internet",amount:6500,due:monthOffset(0,18),status:"pending"},{id:uid(),name:"Office rent",amount:85000,due:monthOffset(-0,1),status:"overdue"}],
+budgets:[{id:uid(),cat:"Food",limit:60000},{id:uid(),cat:"Utilities",limit:40000},{id:uid(),cat:"Marketing",limit:80000},{id:uid(),cat:"Software",limit:50000}],
+employees:[{id:uid(),name:"Ali — Developer",salary:180000,paid:false},{id:uid(),name:"Sara — Designer",salary:150000,paid:false},{id:uid(),name:"Omar — Support",salary:90000,paid:true}]}}
+/* ===== Supabase config — paste your project values here =====
+   SUPABASE_ANON_KEY must be the publishable/anon key (frontend-safe, RLS protects data).
+   NEVER paste the service_role key here. */
+const SUPABASE_URL = "PASTE_SUPABASE_URL_HERE";
+const SUPABASE_ANON_KEY = "PASTE_SUPABASE_PUBLISHABLE_KEY_HERE";
+const CONFIGURED = !SUPABASE_URL.includes("PASTE_") && !SUPABASE_ANON_KEY.includes("PASTE_");
+const sb = CONFIGURED && window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY,
+  {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storageKey:"finance-dashboard-auth"}}) : null;
+let user=null;
+const cloud=()=>!!(sb&&user);
+function emptyDb(){return{currency:"PKR",accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[]}}
+let db;
+if(CONFIGURED){db=emptyDb()}
+else{try{db=JSON.parse(localStorage.getItem(KEY))||sample()}catch(e){db=sample()}}
+function save(){if(!cloud())localStorage.setItem(KEY,JSON.stringify(db))}
+
+/* ----- Cloud data layer (Supabase, owner-scoped by RLS) ----- */
+const MAP={
+ transactions:{to:r=>({id:r.id,date:r.tx_date,desc:r.description,cat:r.category,type:r.tx_type,amount:+r.amount,account:r.account||""}),
+   from:t=>({tx_date:t.date,description:t.desc,category:t.cat,tx_type:t.type,amount:t.amount,account:t.account||""})},
+ accounts:{to:r=>({id:r.id,name:r.name,type:r.type,balance:+r.balance}),
+   from:a=>({name:a.name,type:a.type,balance:a.balance})},
+ invoices:{to:r=>({id:r.id,client:r.client,amount:+r.amount,due:r.due_date,status:r.status}),
+   from:i=>({client:i.client,amount:i.amount,due_date:i.due,status:i.status})},
+ bills:{to:r=>({id:r.id,name:r.name,amount:+r.amount,due:r.due_date,status:r.status}),
+   from:b=>({name:b.name,amount:b.amount,due_date:b.due,status:b.status})},
+ budgets:{to:r=>({id:r.id,cat:r.category,limit:+r.limit_amount}),
+   from:b=>({category:b.cat,limit_amount:b.limit})},
+ payroll:{to:r=>({id:r.id,name:r.name,salary:+r.salary,paid:!!r.paid}),
+   from:e=>({name:e.name,salary:e.salary,paid:e.paid})}};
+async function cloudInsert(table,obj){
+  const{data,error}=await sb.from(table).insert({...MAP[table].from(obj),owner_id:user.id}).select().single();
+  if(error)throw error;return MAP[table].to(data)}
+async function cloudUpdate(table,id,patch){
+  const{error}=await sb.from(table).update(patch).eq("id",id);if(error)throw error}
+async function cloudDelete(table,id){
+  const{error}=await sb.from(table).delete().eq("id",id);if(error)throw error}
+async function loadCloud(){
+  const tables=Object.keys(MAP);
+  const results=await Promise.all(tables.map(t=>sb.from(t).select("*").order("created_at",{ascending:false})));
+  for(let i=0;i<tables.length;i++){if(results[i].error)throw results[i].error}
+  const by={};tables.forEach((t,i)=>by[t]=(results[i].data||[]).map(MAP[t].to));
+  let currency=db.currency||"PKR";
+  const{data:prof}=await sb.from("profiles").select("currency").eq("id",user.id).maybeSingle();
+  if(prof&&prof.currency)currency=prof.currency;
+  db={currency,accounts:by.accounts,transactions:by.transactions,invoices:by.invoices,
+      bills:by.bills,budgets:by.budgets,employees:by.payroll};
+}
+/* Insert helper: cloud writes first (real id), local mode just adds. Throws on DB error. */
+async function addRow(table,obj,listKey,front){
+  if(cloud()){const saved=await cloudInsert(table,obj);
+    if(front)db[listKey].unshift(saved);else db[listKey].push(saved);return saved}
+  if(front)db[listKey].unshift(obj);else db[listKey].push(obj);save();return obj}
+async function addTxRow(tx){return addRow("transactions",tx,"transactions",true)}
+function fail(e){toast("Save failed: "+(e.message||e),true)}
+
+/* ----- Auth ----- */
+function authClick(){if(!sb)return toast("Supabase not configured yet — see README",true);
+  if(user){sb.auth.signOut()}else $("authModal").classList.add("open")}
+function closeAuth(){$("authModal").classList.remove("open")}
+async function doLogin(){const{error}=await sb.auth.signInWithPassword(
+  {email:$("authEmail").value.trim(),password:$("authPass").value});
+  if(error)return toast(error.message,true);closeAuth();toast("Welcome back")}
+async function doRegister(){const{error}=await sb.auth.signUp(
+  {email:$("authEmail").value.trim(),password:$("authPass").value});
+  if(error)return toast(error.message,true);
+  toast("Account created. Check your email and click the confirmation link (check spam/junk), then login.")}
+async function doForgot(){const email=$("authEmail").value.trim();
+  if(!email)return toast("Enter your email first",true);
+  const{error}=await sb.auth.resetPasswordForEmail(email);
+  toast(error?error.message:"Password reset email sent",!!error)}
+let refreshingAuth=false;
+async function refreshAuth(){
+  if(!sb){updateChrome();render();return}
+  if(refreshingAuth)return;refreshingAuth=true;
+  try{
+    const{data:sd}=await sb.auth.getSession();
+    let su=sd&&sd.session?sd.session.user:null;
+    if(su){const{data}=await sb.auth.getUser();if(data&&data.user)su=data.user}
+    user=su||null;
+    if(user){try{await loadCloud()}catch(e){toast("Data load failed: "+e.message,true)}}
+    else db=emptyDb();
+  }finally{refreshingAuth=false}
+  updateChrome();render();
+}
+function updateChrome(){
+  const logged=!!user;
+  $("authBtn").textContent=logged?"Logout":"Login";
+  $("userName").textContent=logged?user.email:"Admin";
+  $("userRole").textContent=logged?"Logged in":"Administrator";
+  $("userAvatar").textContent=logged?user.email[0].toUpperCase():"A";
+  if(cloud()){
+    $("modeBanner").innerHTML="<b>Live database connected.</b> Your entries save to Supabase and load on any device you login from. No bank connection.";
+    $("sideNote").innerHTML="Live data from Supabase.<br>Only you can see your entries.";
+    $("footNote").textContent="Live dashboard. Totals are computed from your database entries.";
+  }else if(CONFIGURED){
+    $("modeBanner").innerHTML="<b>Login to load your data.</b> This dashboard is connected to Supabase — your entries are saved in the database, scoped to your account.";
+    $("sideNote").innerHTML="Database connected.<br>Login to see your data.";
+    $("footNote").textContent="Connected to Supabase. Login to load and save your entries.";
+  }
+}
+function toast(m,err){const t=$("toast");t.textContent=m;t.style.borderColor=err?"#fb7185":"#10b981";t.style.display="block";setTimeout(()=>t.style.display="none",err?4200:2600)}
+const SYM={PKR:"Rs ",USD:"$ ",EUR:"€ ",GBP:"£ "};
+const fmt=n=>(SYM[db.currency]||"")+Math.round(n).toLocaleString("en-US");
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const sum=(arr,f)=>arr.reduce((a,x)=>a+f(x),0);
+function totals(){const inc=sum(db.transactions.filter(t=>t.type==="income"),t=>t.amount);
+const exp=sum(db.transactions.filter(t=>t.type==="expense"),t=>t.amount);
+return{balance:sum(db.accounts,a=>a.balance),inc,exp,profit:inc-exp,
+pendingInv:sum(db.invoices.filter(i=>i.status==="pending"),i=>i.amount),
+overdueBills:sum(db.bills.filter(b=>b.status==="overdue"),b=>b.amount)}}
+
+/* ---------- Agent parser ---------- */
+function parseAgent(text){
+  const t=" "+text.toLowerCase()+" ";
+  const m=t.replace(/,/g,"").match(/(\d+(?:\.\d+)?)\s*(lakh|lac|hazaar|hazar|thousand|million|k)?(?![a-z])/);
+  if(!m) return null;
+  let amount=parseFloat(m[1]);
+  if(/lakh|lac/.test(m[2]||"")) amount*=100000;
+  else if(/hazaar|hazar|k|thousand/.test(m[2]||"")) amount*=1000;
+  else if(/million/.test(m[2]||"")) amount*=1000000;
+  if(/dollar|usd|\$/.test(t)&&db.currency==="PKR") amount*=280;
+  const incomeWords=["bheje","bheja","mila","mili","received","salary","payment aya","payment aaya","income","kamai","sale","sold","client ne","advance mila"];
+  const expenseWords=["bill","kharch","kharcha","paid","pay kiya","diye","diya","rent","kiraya","grocery","shopping","expense"];
+  let type="expense";
+  if(incomeWords.some(w=>t.includes(w))) type="income";
+  if(expenseWords.some(w=>t.includes(w))&&!/client ne|received|mila/.test(t)) type="expense";
+  const cats=[["Utilities",["bijli","electric","gas","internet","water","pani"]],
+    ["Rent",["rent","kiraya"]],["Food",["grocery","khana","food","rashan"]],
+    ["Transport",["petrol","fuel","transport","taxi","uber"]],
+    ["Software",["software","hosting","domain","subscription"]],
+    ["Marketing",["ads","marketing","facebook ad"]],
+    ["Sales",["client","sale","project"]],["Salary",["salary","tankhwah"]],
+    ["Health",["doctor","medicine","dawai","hospital"]],
+    ["Shopping",["shopping","kapre","clothes"]]];
+  let cat=type==="income"?"Income":"General";
+  for(const[c,words]of cats) if(words.some(w=>t.includes(w))){cat=c;break}
+  if(type==="income"&&cat==="General")cat="Income";
+  return{amount:Math.round(amount),type,cat,desc:text.trim()};
+}
+/* ---------- Charts ---------- */
+function cashflowChart(){
+  const months=[];const now=new Date();
+  for(let i=5;i>=0;i--){const d=new Date(now.getFullYear(),now.getMonth()-i,1);
+    months.push({key:d.toISOString().slice(0,7),label:d.toLocaleString("en",{month:"short"}),inc:0,exp:0})}
+  db.transactions.forEach(t=>{const mo=months.find(x=>x.key===t.date.slice(0,7));
+    if(mo){if(t.type==="income")mo.inc+=t.amount;else mo.exp+=t.amount}});
+  const max=Math.max(1,...months.flatMap(x=>[x.inc,x.exp]));
+  const bars=months.map((x,i)=>{const bx=40+i*92;
+    const ih=x.inc/max*150,eh=x.exp/max*150;
+    return`<rect x="${bx}" y="${180-ih}" width="30" height="${ih}" rx="5" fill="#34d399"/>
+    <rect x="${bx+34}" y="${180-eh}" width="30" height="${eh}" rx="5" fill="#fb7185"/>
+    <text x="${bx+30}" y="202" fill="#9fc7b2" font-size="13" text-anchor="middle">${x.label}</text>`}).join("");
+  return`<svg class="chartGlow" viewBox="0 0 600 215" width="100%">${bars}
+  <text x="40" y="18" fill="#34d399" font-size="13">■ Income</text>
+  <text x="130" y="18" fill="#fb7185" font-size="13">■ Expenses</text></svg>`;
+}
+function donutChart(){
+  const by={};db.transactions.filter(t=>t.type==="expense").forEach(t=>by[t.cat]=(by[t.cat]||0)+t.amount);
+  const entries=Object.entries(by).sort((a,b)=>b[1]-a[1]);
+  const total=Math.max(1,sum(entries,e=>e[1]));
+  const colors=["#34d399","#e9c767","#38bdf8","#fb7185","#a78bfa","#f59e0b","#2dd4bf"];
+  let acc=0;const R=70,C=2*Math.PI*R;
+  const segs=entries.map(([c,v],i)=>{const frac=v/total;
+    const seg=`<circle cx="90" cy="90" r="${R}" fill="none" stroke="${colors[i%7]}" stroke-width="26"
+    stroke-dasharray="${frac*C} ${C}" stroke-dashoffset="${-acc*C}" transform="rotate(-90 90 90)"/>`;
+    acc+=frac;return seg}).join("");
+  const legend=entries.map(([c,v],i)=>`<div class="row" style="gap:8px;margin:6px 0">
+    <span style="width:12px;height:12px;border-radius:3px;background:${colors[i%7]}"></span>
+    <span style="flex:1">${esc(c)}</span><b>${Math.round(v/total*100)}%</b></div>`).join("")||'<p class="muted">No expenses yet</p>';
+  return`<div class="row" style="align-items:center"><svg viewBox="0 0 180 180" width="180">${segs}
+  <text x="90" y="95" fill="#e8f5ee" font-size="15" font-weight="800" text-anchor="middle">${fmt(total)}</text></svg>
+  <div style="flex:1;min-width:150px">${legend}</div></div>`;
+}
+/* ---------- Views ---------- */
+const MODULES=[["overview","▦","Overview"],["transactions","⇄","Transactions"],["accounts","🏦","Accounts"],
+["invoices","🧾","Invoices"],["bills","💡","Bills & Expenses"],["budgets","🎯","Budgets"],
+["reports","📊","Reports"],["tax","🧮","Tax"],["payroll","👥","Payroll"],["settings","⚙","Settings"]];
+let view="overview";
+function kpi(icon,label,val,cls,trend){return`<div class="card"><h3>${icon} ${label}</h3>
+<div class="big ${cls||""}">${val}</div><p class="muted" style="margin-top:6px">${trend||""}</p></div>`}
+function txTable(list){return`<table><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th>Amount</th><th></th></tr>
+${list.map(t=>`<tr><td>${t.date}</td><td>${esc(t.desc)}</td><td>${esc(t.cat)}</td><td>${esc(t.account||"-")}</td>
+<td class="${t.type==="income"?"up":"down"}"><b>${t.type==="income"?"+":"−"}${fmt(t.amount)}</b></td>
+<td><button class="btn ghost small" onclick="delTx('${t.id}')">Delete</button></td></tr>`).join("")||'<tr><td colspan="6" class="muted">No transactions</td></tr>'}</table>`}
+function render(){
+  $("sideNav").innerHTML=MODULES.map(([v,ic,l])=>
+   `<button class="sidebtn ${view===v?"active":""}" onclick="go('${v}')"><span>${ic}</span><span class="lbl">${l}</span></button>`).join("");
+  const T=totals();
+  $("topCurrency").textContent=db.currency;
+  $("bellBadge").textContent=db.bills.filter(b=>b.status!=="paid").length+db.invoices.filter(i=>i.status==="overdue").length;
+  const V={overview:viewOverview,transactions:viewTx,accounts:viewAccounts,invoices:viewInvoices,
+   bills:viewBills,budgets:viewBudgets,reports:viewReports,tax:viewTax,payroll:viewPayroll,settings:viewSettings};
+  $("view").innerHTML=V[view](T);
+  if(view==="tax")calcTax();
+}
+function go(v){view=v;render();window.scrollTo(0,0)}
+function viewOverview(T){
+  const recent=[...db.transactions].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,6);
+  return`<h2 style="margin-bottom:16px">Overview</h2>
+  <div class="panel agent" style="margin:0 0 16px"><h2>🤖 Agent Entry</h2>
+  <p class="muted" style="margin-bottom:12px">Type naturally — Roman Urdu or English. The agent detects amount, income/expense and category, then adds the entry.</p>
+  <div class="row"><input id="agentText" style="flex:1;min-width:260px" placeholder='e.g. bijli ka bill 8000  ·  client ne 500 dollar bheje'>
+  <button class="btn" onclick="runAgent()">Add with Agent</button></div><div id="agentSteps"></div></div>
+  <div class="grid">
+  ${kpi("💰","Total Balance",fmt(T.balance),"gold","▲ across "+db.accounts.length+" accounts")}
+  ${kpi("📈","Income",fmt(T.inc),"up","▲ all recorded income")}
+  ${kpi("📉","Expenses",fmt(T.exp),"down","▼ all recorded expenses")}
+  ${kpi("🏆","Savings / Profit",fmt(T.profit),T.profit>=0?"up":"down",T.inc?Math.round(T.profit/T.inc*100)+"% of income":"—")}
+  ${kpi("🧾","Pending Invoices",fmt(T.pendingInv),"gold",db.invoices.filter(i=>i.status==="pending").length+" waiting")}
+  ${kpi("⚠","Overdue Bills",fmt(T.overdueBills),"down",db.bills.filter(b=>b.status==="overdue").length+" overdue")}
+  </div>
+  <div class="two"><div class="panel"><h2>Cashflow — last 6 months</h2>${cashflowChart()}</div>
+  <div class="panel"><h2>Expenses by category</h2>${donutChart()}</div></div>
+  <div class="two"><div class="panel"><h2>Recent transactions</h2>${txTable(recent)}</div>
+  <div class="panel"><h2>Upcoming bills</h2>${db.bills.filter(b=>b.status!=="paid").map(b=>
+   `<div class="row" style="justify-content:space-between;padding:9px 0;border-bottom:1px solid #173528">
+   <span>${esc(b.name)}<br><small class="muted">Due ${b.due}</small></span>
+   <span><b>${fmt(b.amount)}</b> <span class="badge ${b.status}">${b.status}</span></span></div>`).join("")||'<p class="muted">No upcoming bills</p>'}</div></div>`;
+}
+async function runAgent(){
+  const text=$("agentText").value.trim();if(!text)return toast("Type an entry first");
+  const p=parseAgent(text);
+  if(!p||!p.amount){$("agentSteps").innerHTML="✕ Amount samajh nahi aya — number likho, jese: bijli ka bill 8000";return}
+  try{await addTxRow({id:uid(),date:today(),desc:p.desc,cat:p.cat,type:p.type,amount:p.amount,account:db.accounts[0]?db.accounts[0].name:"Cash"})}
+  catch(e){$("agentSteps").innerHTML="✕ Save failed: "+esc(e.message||e);return}
+  $("agentSteps").innerHTML=`✓ Amount detected: <b>${fmt(p.amount)}</b><br>✓ Type: <b>${p.type}</b> · Category: <b>${p.cat}</b><br>✓ Entry added — totals updated everywhere.`;
+  setTimeout(render,900);
+}
+function viewTx(){
+  const cats=[...new Set(db.transactions.map(t=>t.cat))];
+  return`<h2 style="margin-bottom:16px">Transactions</h2>
+  <div class="panel" style="margin-top:0"><h2>Add transaction</h2><div class="row">
+  <input id="txDesc" placeholder="Description" style="flex:1;min-width:180px">
+  <input id="txAmount" type="number" placeholder="Amount" style="width:140px">
+  <select id="txType"><option value="expense">Expense</option><option value="income">Income</option></select>
+  <input id="txCat" placeholder="Category" style="width:150px">
+  <button class="btn" onclick="addTx()">Add</button></div></div>
+  <div class="panel"><div class="row" style="margin-bottom:12px">
+  <input id="txSearch" placeholder="Search..." oninput="filterTx()" style="flex:1">
+  <select id="txTypeF" onchange="filterTx()"><option value="">All types</option><option value="income">Income</option><option value="expense">Expense</option></select>
+  <select id="txCatF" onchange="filterTx()"><option value="">All categories</option>${cats.map(c=>`<option>${esc(c)}</option>`).join("")}</select></div>
+  <div id="txList">${txTable([...db.transactions].sort((a,b)=>b.date.localeCompare(a.date)))}</div></div>`;
+}
+function filterTx(){const q=($("txSearch").value||"").toLowerCase(),ty=$("txTypeF").value,ca=$("txCatF").value;
+  $("txList").innerHTML=txTable(db.transactions.filter(t=>
+   (!q||t.desc.toLowerCase().includes(q))&&(!ty||t.type===ty)&&(!ca||t.cat===ca))
+   .sort((a,b)=>b.date.localeCompare(a.date)))}
+async function addTx(){const d=$("txDesc").value.trim(),a=parseFloat($("txAmount").value);
+  if(!d||!a)return toast("Description and amount needed");
+  try{await addTxRow({id:uid(),date:today(),desc:d,cat:$("txCat").value.trim()||"General",
+  type:$("txType").value,amount:a,account:db.accounts[0]?db.accounts[0].name:"Cash"})}
+  catch(e){return fail(e)}
+  render();toast("Transaction added")}
+async function delTx(id){
+  try{if(cloud())await cloudDelete("transactions",id)}catch(e){return fail(e)}
+  db.transactions=db.transactions.filter(t=>t.id!==id);save();render()}
+function viewAccounts(){return`<h2 style="margin-bottom:16px">Accounts</h2>
+  <div class="grid">${db.accounts.map(a=>`<div class="card"><h3>${a.type==="Bank"?"🏦":a.type==="Cash"?"💵":a.type==="Card"?"💳":"📱"} ${esc(a.name)}</h3>
+  <div class="big ${a.balance<0?"down":""}">${fmt(a.balance)}</div><p class="muted">${a.type} account</p></div>`).join("")}</div>
+  <div class="panel"><h2>Add account</h2><div class="row">
+  <input id="acName" placeholder="Account name"><select id="acType"><option>Bank</option><option>Cash</option><option>Card</option><option>Wallet</option></select>
+  <input id="acBal" type="number" placeholder="Opening balance"><button class="btn" onclick="addAccount()">Add account</button></div></div>`}
+async function addAccount(){const n=$("acName").value.trim();if(!n)return toast("Name needed");
+  try{await addRow("accounts",{id:uid(),name:n,type:$("acType").value,balance:parseFloat($("acBal").value)||0},"accounts",false)}
+  catch(e){return fail(e)}
+  render();toast("Account added")}
+function viewInvoices(){return`<h2 style="margin-bottom:16px">Invoices</h2>
+  <div class="panel" style="margin-top:0"><h2>Create invoice</h2><div class="row">
+  <input id="invClient" placeholder="Client name"><input id="invAmount" type="number" placeholder="Amount">
+  <input id="invDue" type="date"><button class="btn" onclick="addInvoice()">Create</button></div></div>
+  <div class="panel"><table><tr><th>Client</th><th>Amount</th><th>Due</th><th>Status</th><th>Actions</th></tr>
+  ${db.invoices.map(i=>`<tr><td>${esc(i.client)}</td><td><b>${fmt(i.amount)}</b></td><td>${i.due}</td>
+  <td><span class="badge ${i.status}">${i.status}</span></td><td><div class="row">
+  ${i.status!=="paid"?`<button class="btn small" onclick="payInvoice('${i.id}')">Mark paid</button>
+  <button class="btn ghost small" onclick="remind('${i.id}')">Copy reminder</button>`:""}</div></td></tr>`).join("")}
+  </table></div>`}
+async function addInvoice(){const c=$("invClient").value.trim(),a=parseFloat($("invAmount").value);
+  if(!c||!a)return toast("Client and amount needed");
+  try{await addRow("invoices",{id:uid(),client:c,amount:a,due:$("invDue").value||today(),status:"pending"},"invoices",true)}
+  catch(e){return fail(e)}
+  render();toast("Invoice created")}
+async function payInvoice(id){const i=db.invoices.find(x=>x.id===id);const prev=i.status;
+  try{
+    if(cloud())await cloudUpdate("invoices",id,{status:"paid"});
+    i.status="paid";
+    await addTxRow({id:uid(),date:today(),desc:"Invoice paid — "+i.client,cat:"Sales",type:"income",amount:i.amount,account:db.accounts[0]?db.accounts[0].name:"Cash"});
+  }catch(e){i.status=prev;if(cloud())cloudUpdate("invoices",id,{status:prev}).catch(()=>{});return fail(e)}
+  save();render();toast("Invoice paid, income added")}
+function remind(id){const i=db.invoices.find(x=>x.id===id);
+  const msg=`Assalam-o-Alaikum ${i.client}, friendly reminder: invoice of ${fmt(i.amount)} was due on ${i.due}. Please let us know when payment is sent. Thank you!`;
+  navigator.clipboard&&navigator.clipboard.writeText(msg);toast("Reminder draft copied")}
+function viewBills(){return`<h2 style="margin-bottom:16px">Bills & Expenses</h2>
+  <div class="panel" style="margin-top:0"><h2>Add bill</h2><div class="row">
+  <input id="billName" placeholder="Bill name"><input id="billAmount" type="number" placeholder="Amount">
+  <input id="billDue" type="date"><button class="btn" onclick="addBill()">Add bill</button></div></div>
+  <div class="panel"><table><tr><th>Bill</th><th>Amount</th><th>Due</th><th>Status</th><th></th></tr>
+  ${db.bills.map(b=>`<tr><td>${esc(b.name)}</td><td><b>${fmt(b.amount)}</b></td><td>${b.due}</td>
+  <td><span class="badge ${b.status}">${b.status}</span></td>
+  <td>${b.status!=="paid"?`<button class="btn small" onclick="payBill('${b.id}')">Mark paid</button>`:""}</td></tr>`).join("")}
+  </table></div>`}
+async function addBill(){const n=$("billName").value.trim(),a=parseFloat($("billAmount").value);
+  if(!n||!a)return toast("Name and amount needed");
+  const due=$("billDue").value||today();
+  try{await addRow("bills",{id:uid(),name:n,amount:a,due,status:due<today()?"overdue":"pending"},"bills",true)}
+  catch(e){return fail(e)}
+  render();toast("Bill added")}
+async function payBill(id){const b=db.bills.find(x=>x.id===id);const prev=b.status;
+  try{
+    if(cloud())await cloudUpdate("bills",id,{status:"paid"});
+    b.status="paid";
+    await addTxRow({id:uid(),date:today(),desc:"Bill paid — "+b.name,cat:"Utilities",type:"expense",amount:b.amount,account:db.accounts[0]?db.accounts[0].name:"Cash"});
+  }catch(e){b.status=prev;if(cloud())cloudUpdate("bills",id,{status:prev}).catch(()=>{});return fail(e)}
+  save();render();toast("Bill paid, expense added")}
+function viewBudgets(){
+  const spent=c=>sum(db.transactions.filter(t=>t.type==="expense"&&t.cat===c),t=>t.amount);
+  return`<h2 style="margin-bottom:16px">Budgets</h2>
+  <div class="panel" style="margin-top:0"><h2>Add budget</h2><div class="row">
+  <input id="budCat" placeholder="Category"><input id="budLimit" type="number" placeholder="Monthly limit">
+  <button class="btn" onclick="addBudget()">Add budget</button></div></div>
+  <div class="panel">${db.budgets.map(b=>{const s=spent(b.cat),pct=Math.min(100,Math.round(s/b.limit*100));
+   return`<div class="row" style="justify-content:space-between"><b>${esc(b.cat)}</b>
+   <span class="muted">${fmt(s)} of ${fmt(b.limit)} · ${pct}% used</span></div>
+   <div class="bar"><i style="width:${pct}%;${pct>90?"background:#fb7185":""}"></i></div>`}).join("")||'<p class="muted">No budgets yet</p>'}</div>`}
+async function addBudget(){const c=$("budCat").value.trim(),l=parseFloat($("budLimit").value);
+  if(!c||!l)return toast("Category and limit needed");
+  try{await addRow("budgets",{id:uid(),cat:c,limit:l},"budgets",false)}catch(e){return fail(e)}
+  render();toast("Budget added")}
+function viewReports(){
+  const byMonth={};db.transactions.forEach(t=>{const k=t.date.slice(0,7);
+    byMonth[k]=byMonth[k]||{inc:0,exp:0};byMonth[k][t.type==="income"?"inc":"exp"]+=t.amount});
+  const byCat={};db.transactions.filter(t=>t.type==="expense").forEach(t=>byCat[t.cat]=(byCat[t.cat]||0)+t.amount);
+  const top=Object.entries(byCat).sort((a,b)=>b[1]-a[1]).slice(0,5);
+  return`<h2 style="margin-bottom:16px">Reports</h2>
+  <div class="panel" style="margin-top:0"><div class="row" style="justify-content:space-between">
+  <h2 style="margin:0">Monthly summary</h2><button class="btn" onclick="exportCSV()">Export CSV</button></div>
+  <table style="margin-top:12px"><tr><th>Month</th><th>Income</th><th>Expenses</th><th>Profit</th></tr>
+  ${Object.entries(byMonth).sort().map(([m,v])=>`<tr><td>${m}</td><td class="up">${fmt(v.inc)}</td>
+  <td class="down">${fmt(v.exp)}</td><td><b>${fmt(v.inc-v.exp)}</b></td></tr>`).join("")}</table></div>
+  <div class="two"><div class="panel"><h2>Income vs expenses</h2>${cashflowChart()}</div>
+  <div class="panel"><h2>Top expense categories</h2>
+  ${top.map(([c,v])=>`<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid #173528">
+  <span>${esc(c)}</span><b>${fmt(v)}</b></div>`).join("")||'<p class="muted">No expenses yet</p>'}</div></div>`}
+function exportCSV(){
+  const rows=[["date","description","category","type","amount","account"],
+   ...db.transactions.map(t=>[t.date,t.desc,t.cat,t.type,t.amount,t.account||""])];
+  const csv=rows.map(r=>r.map(x=>'"'+String(x).replace(/"/g,'""')+'"').join(",")).join("\n");
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));
+  a.download="finance-transactions.csv";a.click();toast("CSV downloaded")}
+function viewTax(){const T=totals();return`<h2 style="margin-bottom:16px">Tax Estimate</h2>
+  <div class="panel" style="margin-top:0"><p class="muted" style="margin-bottom:14px">Simple estimate only — not tax advice. Adjust the numbers to see the result live.</p>
+  <div class="row"><label>Annual income<br><input id="taxIncome" type="number" value="${T.inc}" oninput="calcTax()"></label>
+  <label>Deductions<br><input id="taxDed" type="number" value="0" oninput="calcTax()"></label>
+  <label>Tax rate %<br><input id="taxRate" type="number" value="15" oninput="calcTax()"></label></div>
+  <div id="taxResult" style="margin-top:18px"></div></div>`}
+function calcTax(){const inc=parseFloat($("taxIncome").value)||0,ded=parseFloat($("taxDed").value)||0,
+  rate=parseFloat($("taxRate").value)||0;const taxable=Math.max(0,inc-ded),tax=taxable*rate/100;
+  $("taxResult").innerHTML=`<div class="grid">
+  ${kpi("🧾","Taxable income",fmt(taxable))}${kpi("🏛","Estimated tax",fmt(tax),"gold")}
+  ${kpi("✅","After tax",fmt(inc-tax),"up")}${kpi("📅","Monthly set-aside",fmt(tax/12))}</div>`}
+function viewPayroll(){const total=sum(db.employees,e=>e.salary);
+  return`<h2 style="margin-bottom:16px">Payroll</h2>
+  <div class="grid">${kpi("👥","Employees",db.employees.length)}
+  ${kpi("💸","Monthly salary total",fmt(total),"gold")}
+  ${kpi("✅","Paid this month",fmt(sum(db.employees.filter(e=>e.paid),e=>e.salary)),"up")}
+  ${kpi("⏳","Still to pay",fmt(sum(db.employees.filter(e=>!e.paid),e=>e.salary)),"down")}</div>
+  <div class="panel"><h2>Add employee</h2><div class="row">
+  <input id="empName" placeholder="Name — role"><input id="empSalary" type="number" placeholder="Monthly salary">
+  <button class="btn" onclick="addEmp()">Add</button></div></div>
+  <div class="panel"><table><tr><th>Employee</th><th>Salary</th><th>Status</th><th></th></tr>
+  ${db.employees.map(e=>`<tr><td>${esc(e.name)}</td><td><b>${fmt(e.salary)}</b></td>
+  <td><span class="badge ${e.paid?"paid":"pending"}">${e.paid?"paid":"pending"}</span></td>
+  <td>${e.paid?"":`<button class="btn small" onclick="payEmp('${e.id}')">Mark paid</button>`}</td></tr>`).join("")}
+  </table></div>`}
+async function addEmp(){const n=$("empName").value.trim(),s=parseFloat($("empSalary").value);
+  if(!n||!s)return toast("Name and salary needed");
+  try{await addRow("payroll",{id:uid(),name:n,salary:s,paid:false},"employees",false)}catch(e){return fail(e)}
+  render();toast("Employee added")}
+async function payEmp(id){const e=db.employees.find(x=>x.id===id);
+  try{
+    if(cloud())await cloudUpdate("payroll",id,{paid:true});
+    e.paid=true;
+    await addTxRow({id:uid(),date:today(),desc:"Salary — "+e.name,cat:"Payroll",type:"expense",amount:e.salary,account:db.accounts[0]?db.accounts[0].name:"Cash"});
+  }catch(err){e.paid=false;if(cloud())cloudUpdate("payroll",id,{paid:false}).catch(()=>{});return fail(err)}
+  save();render();toast("Salary paid, expense added")}
+function viewSettings(){return`<h2 style="margin-bottom:16px">Settings</h2>
+  <div class="panel" style="margin-top:0"><h2>Currency</h2><div class="row">
+  <select id="curSel" onchange="setCurrency(this.value)">
+  ${["PKR","USD","EUR","GBP"].map(c=>`<option ${db.currency===c?"selected":""}>${c}</option>`).join("")}</select>
+  <span class="muted">All amounts reformat instantly. Values are not converted, only the symbol changes.</span></div></div>
+  <div class="panel"><h2>Data</h2><div class="row">
+  <button class="btn" onclick="clearSample()">Clear sample data</button>
+  <button class="btn ghost" onclick="resetSample()">Reset to sample data</button>
+  <button class="btn ghost" onclick="exportCSV()">Export transactions CSV</button></div>
+  <p class="muted" style="margin-top:12px">${cloud()?"Data lives in your Supabase database, scoped to your login. Clearing deletes all your entries.":"Data lives in this browser's localStorage only. Clearing sample data empties everything to a zero state."}</p></div>`}
+async function setCurrency(c){const prev=db.currency;db.currency=c;
+  if(cloud()){const{error}=await sb.from("profiles").update({currency:c}).eq("id",user.id);
+    if(error){db.currency=prev;return fail(error)}}
+  save();render();toast("Currency: "+c)}
+async function clearSample(){
+  if(cloud()){
+    if(!confirm("Delete ALL your finance entries from the database?"))return;
+    try{for(const t of Object.keys(MAP)){
+      const{error}=await sb.from(t).delete().eq("owner_id",user.id);if(error)throw error}}
+    catch(e){return fail(e)}
+    db={...emptyDb(),currency:db.currency};render();toast("All entries deleted");return}
+  db={currency:db.currency,accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[]};
+  save();render();toast("Cleared — add your own entries")}
+function resetSample(){
+  if(cloud())return toast("Sample data is local-mode only. Add your real entries instead.",true);
+  db=sample();save();render();toast("Sample data restored")}
+$("globalSearch").addEventListener("input",e=>{const q=e.target.value.trim();
+  if(q){view="transactions";render();$("txSearch").value=q;filterTx()}});
+$("bell").onclick=()=>toast(db.bills.filter(b=>b.status!=="paid").length+" unpaid bills · "+
+  db.invoices.filter(i=>i.status==="overdue").length+" overdue invoices");
+save();render();
+
+</script>
+</body></html>
