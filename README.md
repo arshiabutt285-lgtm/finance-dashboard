@@ -395,3 +395,20 @@ key ke saath hota hai; baghair us ke agent login par list dikhata hai
 aur Send tum dabate ho. Email Resend se jati hai — asal customers ke
 liye domain verify lazmi hai (upar wala note). Business delete us ka
 saara data delete kar deta hai — pehle backup export kar lo.
+
+## Phase 7 — Multi-business fix (run SQL v7 first)
+
+**Pehle `supabase-schema-v7.sql` Supabase SQL Editor mein run karo, phir
+hard refresh.** Dusre business mein entry par
+`duplicate key chart_accounts_owner_id_code_key` error ata tha kyunke
+chart codes sirf owner par unique thay; ab har business ke apne codes
+hain (product SKU aur payroll month bhi per-business). Isi error se
+business switch ruk jata tha, is liye Overview totals aur Transactions
+list purane business ki reh jati thi — ab switch par data foran clear
+hoke naye business ka load hota hai.
+
+### Test checklist
+- [ ] SQL v7 run, dusre business mein entry add ho, error na aye
+- [ ] Business switch par Overview totals foran badlein
+- [ ] Transactions list switch par naye business ki ho
+- [ ] Wapas pehle business par usi ka data dikhe

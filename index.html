@@ -226,12 +226,25 @@ const STANDARD_CHART=[
  ["5500","Food","Expense","Debit"],["5900","Other Expense","Expense","Debit"],
  ["1400","Inventory","Asset","Debit"],["5600","Cost of Goods Sold","Expense","Debit"],
  ["2200","Payroll Deductions Payable","Liability","Credit"]];
+async function reloadChart(){
+  if(!cloud())return;
+  const{data,error}=await bq(sb.from("chart_accounts").select("*").eq("owner_id",wsId())).order("code");
+  if(!error&&data)db.chartAccounts=data.map(r=>({id:r.id,code:r.code,name:r.name,type:r.account_type,normal:r.normal_balance}));
+}
 async function seedChartIfEmpty(){
   if(db.chartAccounts.length||!canWrite()) return;
   if(cloud()){
     const rows=STANDARD_CHART.map(([code,name,type,normal])=>({owner_id:wsId(),...bizStamp(),code,name,account_type:type,normal_balance:normal}));
     const{data,error}=await sb.from("chart_accounts").insert(rows).select();
-    if(error) throw error;
+    if(error){
+      /* Duplicate code = pre-v7 unique(owner_id,code) blocking a second business.
+         Never throw: reload this business's chart; if still empty, tell user to run v7. */
+      console.warn("Chart seed failed",error.message);
+      await reloadChart();
+      if(!db.chartAccounts.length)
+        setTimeout(()=>toast("Run supabase-schema-v7.sql in Supabase SQL Editor, then refresh — chart codes must be unique per business",true),400);
+      return;
+    }
     db.chartAccounts=(data||[]).map(r=>({id:r.id,code:r.code,name:r.name,type:r.account_type,normal:r.normal_balance}));
   }else{
     db.chartAccounts=STANDARD_CHART.map(([code,name,type,normal])=>({id:uid(),code,name,type,normal}));
@@ -289,7 +302,7 @@ async function loadBusinesses(W){
     const{data:created,error:ce}=await sb.from("businesses").insert({owner_id:W,name:"My Business",business_type:"general",currency:db.currency||"PKR"}).select().single();
     if(!ce&&created)businesses=[{id:created.id,name:created.name,type:created.business_type,currency:created.currency}];
   }
-  const chosen=localStorage.getItem("finance-business:"+W);
+  const chosen=currentBusinessId||localStorage.getItem("finance-business:"+W);
   currentBusinessId=(businesses.find(b=>b.id===chosen)||businesses[0]||{}).id||null;
 }
 async function loadCloud(){
@@ -375,9 +388,8 @@ async function loadCloud(){
   if(!PHASE3)setTimeout(()=>toast("Run supabase-schema-v4.sql in Supabase SQL Editor to enable Phase 3 (team, audit, attachments, multi-currency)",true),1200);
   if(!PHASE6)setTimeout(()=>toast("Run supabase-schema-v6.sql in Supabase SQL Editor to enable multi-business + auto reminders",true),1800);
   if(!PHASE4)setTimeout(()=>toast("Run supabase-schema-v5.sql in Supabase SQL Editor to enable Phase 4 (inventory, projects, payroll runs)",true),1500);
-  await seedChartIfEmpty();
-  await ensureTaxPayable();
-  await ensureInventoryAccounts();
+  try{await seedChartIfEmpty();await ensureTaxPayable();await ensureInventoryAccounts()}
+  catch(e){console.warn("Chart seed skipped",e.message)}
 }
 /* Insert helper: cloud writes first (real id), local mode just adds. Throws on DB error. */
 async function addRow(table,obj,listKey,front){
@@ -2650,7 +2662,8 @@ function renderBizSwitcher(){
 async function switchBusiness(id){
   currentBusinessId=id;
   localStorage.setItem("finance-business:"+wsId(),id);
-  try{await loadCloud()}catch(e){return fail(e)}
+  db=emptyDb();render(); /* never show previous business totals/list while loading */
+  try{await loadCloud()}catch(e){fail(e)}
   updateChrome();render();
   const b=currentBusiness();toast("Business: "+(b?b.name:""));
 }
