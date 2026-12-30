@@ -110,8 +110,8 @@ employees:[{id:uid(),name:"Ali — Developer",salary:180000,paid:false},{id:uid(
 /* ===== Supabase config — paste your project values here =====
    SUPABASE_ANON_KEY must be the publishable/anon key (frontend-safe, RLS protects data).
    NEVER paste the service_role key here. */
-const SUPABASE_URL = "PASTE_SUPABASE_URL_HERE";
-const SUPABASE_ANON_KEY = "PASTE_SUPABASE_PUBLISHABLE_KEY_HERE";
+const SUPABASE_URL = "https://afozzvfmrgmewypckxsz.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_H11r_8gmTyPx7fZL_CwIeA_i6KUQbzB";
 const CONFIGURED = !SUPABASE_URL.includes("PASTE_") && !SUPABASE_ANON_KEY.includes("PASTE_");
 const sb = CONFIGURED && window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY,
   {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storageKey:"finance-dashboard-auth"}}) : null;
