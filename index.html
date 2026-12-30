@@ -678,7 +678,8 @@ async function runAgent(){
   try{await addTxWithJournal({id:uid(),date:today(),desc:p.desc,cat:p.cat,type:p.type,amount:p.amount,
     currency:p.currency,exchangeRate:p.exchangeRate,baseAmount:convertAmount(p.amount,p.currency,p.exchangeRate),...snap})}
   catch(e){$("agentSteps").innerHTML="✕ Save failed: "+esc(e.message||e);return}
-  render(); /* totals update immediately from local state, no refetch wait */
+  if(cloud()){try{await loadCloud()}catch(e){}}
+  render(); /* reload from DB then render so Overview totals refresh immediately */
   $("agentSteps").innerHTML=`✓ Amount detected: <b>${fmtCur(p.amount,p.currency)}</b>`+
     (p.currency!==db.currency?` = <b>${fmt(convertAmount(p.amount,p.currency,p.exchangeRate))}</b> @ rate ${p.exchangeRate}`:"")+
     `<br>✓ Type: <b>${p.type}</b> · Category: <b>${p.cat}</b><br>✓ Entry + balanced journal (base currency) added — totals updated.`;
