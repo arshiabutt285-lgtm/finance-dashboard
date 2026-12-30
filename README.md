@@ -295,3 +295,39 @@ export/import**.
   ke liye apna domain verify karna hoga (DNS SPF/DKIM records). Domain
   verify kiye baghair `onboarding@resend.dev` se sirf apni account
   wali email par test email jati hai.
+
+## Receipt Scanner Agent
+
+Overview > Agent panel mein **🧾 Receipt Scanner Agent** hai: receipt ki
+photo do (upload ya phone camera), agent vendor, total, date, category
+aur currency parh kar fields bhar deta hai. Fields editable hain —
+**Confirm & Add expense** dabane par expense transaction + balanced
+journal banta hai, receipt photo transaction ke saath attach ho jati
+hai, aur Overview totals foran update hotay hain. Viewer role scan/add
+nahi kar sakta.
+
+### Setup (ek dafa)
+1. console.groq.com par free account banao, API key lo (wahi free Groq
+   key type jo Elementor tool mein use hui thi — wahi key dobara use
+   kar sakte ho).
+2. Vercel project > Settings > Environment Variables mein add karo:
+   - `GROQ_API_KEY` = tumhari Groq key (sirf server par, code/frontend
+     mein kabhi nahi, chat mein bhi nahi)
+   - `GROQ_MODEL` = optional, default `qwen/qwen3.8-27b` (vision)
+3. Vercel par **Redeploy** karo.
+
+### Test checklist
+- [ ] Saaf receipt photo scan karo — vendor/total/date/category sahi
+      bharay, confidence dikhe
+- [ ] Ek field ghalat ho to theek karke Confirm karo — expense +
+      journal bane, totals foran badlein (reload ke baghair)
+- [ ] Transactions mein us entry par 📎 Receipts (1) dikhe, photo khule
+- [ ] Dhundli photo par confidence kam aye aur check karne ka note aye
+- [ ] Cancel dabane par kuch add na ho
+- [ ] Viewer login se Scan/Confirm buttons na dikhein
+
+**Honest limits:** Scan Groq vision AI se hota hai — handwriting,
+dhundli ya kati hui receipt par amount/date ghalat parh sakta hai, is
+liye Confirm se pehle fields check karna lazmi hai. Key set na ho to
+scanner saaf bata deta hai aur fields khud bhar kar entry ban sakti
+hai. Photo max 5 MB. Groq free tier ki daily limits apply hoti hain.

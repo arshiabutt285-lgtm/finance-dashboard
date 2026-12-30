@@ -659,7 +659,7 @@ ${t.currency&&t.currency!==db.currency?`<br><small class="muted">= ${fmt(baseOf(
 const MUTATION_FNS=["runAgent","add","edit","del","delete","recordPayment","payEmp","sendInvoice",
  "toggleRecurring","postDueRecurring","applyReconcile","submitJournal","setCurrency","saveRates",
  "inviteTeam","removeTeam","changeTeamRole","uploadAttachment","deleteAttachment","markPaid",
- "adjustStock","runPayroll","importBackup","deleteAllEntries"];
+ "adjustStock","runPayroll","importBackup","deleteAllEntries","scanReceipt","confirmReceipt","receiptPicked"];
 function isMutationOnclick(oc){if(!oc)return false;
   return MUTATION_FNS.some(f=>new RegExp("^"+f).test(oc.trim()))}
 function isDeleteOnclick(oc){if(!oc)return false;
@@ -707,7 +707,28 @@ function viewOverview(T){
   <div class="panel agent" style="margin:0 0 16px"><h2>🤖 Agent Entry</h2>
   <p class="muted" style="margin-bottom:12px">Type naturally — Roman Urdu or English. The agent detects amount, income/expense and category, then adds the entry.</p>
   <div class="row"><input id="agentText" style="flex:1;min-width:260px" placeholder='e.g. bijli ka bill 8000  ·  client ne 500 dollar bheje'>
-  ${accountOptions("agentAccount")}<button class="btn" onclick="runAgent()">Add with Agent</button></div><div id="agentSteps"></div></div>
+  ${accountOptions("agentAccount")}<button class="btn" onclick="runAgent()">Add with Agent</button></div><div id="agentSteps"></div>
+  <div style="border-top:1px solid #1e4634;margin-top:16px;padding-top:16px">
+  <h3 style="margin-bottom:6px">🧾 Receipt Scanner Agent</h3>
+  <p class="muted" style="margin-bottom:12px">Receipt ki photo do — agent vendor, total, date aur category parh kar entry tayyar kar dega. Confirm karne par expense + balanced journal banega aur receipt attach ho jayegi.</p>
+  <div class="row"><input type="file" id="receiptFile" accept="image/*" capture="environment" onchange="receiptPicked(this)" style="flex:1;min-width:220px">
+  <button class="btn" onclick="scanReceipt()">Scan receipt</button></div>
+  <div id="receiptPreview" style="margin-top:12px"></div>
+  <div id="receiptSteps" style="margin-top:10px"></div>
+  <div id="receiptForm" style="display:none;margin-top:14px">
+  <div class="row">
+  <label class="muted">Vendor<br><input id="rcVendor" placeholder="Vendor / shop" style="min-width:180px"></label>
+  <label class="muted">Total<br><input id="rcAmount" type="number" step="any" placeholder="Amount" style="width:140px"></label>
+  <label class="muted">Date<br><input id="rcDate" type="date" value="${today()}"></label>
+  <label class="muted">Category<br><input id="rcCat" placeholder="Category" style="width:150px"></label>
+  <label class="muted">Currency<br>${currencyOptions("rcCurrency")}</label>
+  </div>
+  <div id="receiptItems" class="muted" style="margin-top:10px"></div>
+  <div class="row" style="margin-top:14px">
+  <button class="btn" onclick="confirmReceipt()">✓ Confirm &amp; Add expense</button>
+  <button class="btn ghost" onclick="cancelReceipt()">Cancel</button>
+  <span class="muted">Fields check karke theek kar sakte ho — entry Confirm par hi banti hai.</span>
+  </div></div></div></div>
   <div class="grid">
   ${kpi("💰","Total Balance",fmt(T.balance),"gold","▲ across "+db.accounts.length+" accounts")}
   ${kpi("📈","Income",fmt(T.inc),"up","▲ all recorded income")}
@@ -738,6 +759,107 @@ async function runAgent(){
     (p.currency!==db.currency?` = <b>${fmt(convertAmount(p.amount,p.currency,p.exchangeRate))}</b> @ rate ${p.exchangeRate}`:"")+
     `<br>✓ Type: <b>${p.type}</b> · Category: <b>${p.cat}</b><br>✓ Entry + balanced journal (base currency) added — totals updated.`;
   toast("Entry added");
+}
+/* ---------- Receipt Scanner Agent ---------- */
+let receiptState=null; /* {file,dataUrl,base64,mime} — cleared on cancel/confirm */
+function receiptPicked(input){
+  if(!canWrite()){input.value="";return toast("Viewer role is read-only — receipt scan needs admin/accountant",true)}
+  const f=input.files&&input.files[0];if(!f)return;
+  if(!/^image\//.test(f.type)){input.value="";return toast("Only image files — receipt ki photo do",true)}
+  if(f.size>5*1024*1024){input.value="";return toast("Photo too large — max 5 MB",true)}
+  const reader=new FileReader();
+  reader.onload=()=>{
+    const dataUrl=String(reader.result||"");
+    receiptState={file:f,dataUrl,base64:dataUrl.split(",")[1]||"",mime:f.type||"image/jpeg"};
+    $("receiptPreview").innerHTML=`<img src="${dataUrl}" alt="Receipt preview" style="max-width:260px;max-height:320px;border-radius:12px;border:1px solid #1e4634">`;
+    $("receiptSteps").innerHTML="✓ Photo mil gayi — ab <b>Scan receipt</b> dabao.";
+  };
+  reader.onerror=()=>toast("Photo read nahi hui — dobara try karo",true);
+  reader.readAsDataURL(f);
+}
+function showReceiptForm(r,note){
+  $("receiptForm").style.display="";
+  $("rcVendor").value=r.vendor||"";
+  $("rcAmount").value=r.total||"";
+  $("rcDate").value=r.date||today();
+  $("rcCat").value=r.category||"General";
+  const sel=$("rcCurrency");if(sel&&r.currency)sel.value=r.currency;
+  const items=(r.items||[]).filter(i=>i.name);
+  $("receiptItems").innerHTML=(note?esc(note)+"<br>":"")+
+    (items.length?"Items: "+items.map(i=>esc(i.name)+(i.amount?" — "+fmtCur(i.amount,r.currency||db.currency):"")).join(" · "):"")+
+    (r.tax?"<br>Tax included: "+fmtCur(r.tax,r.currency||db.currency):"");
+}
+async function scanReceipt(){
+  if(!canWrite())return toast("Viewer role is read-only — receipt scan needs admin/accountant",true);
+  if(!receiptState||!receiptState.base64)return toast("Pehle receipt ki photo choose karo",true);
+  $("receiptSteps").innerHTML="⏳ Agent receipt parh raha hai…";
+  try{
+    const res=await fetch("/api/scan-receipt",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({imageBase64:receiptState.base64,mimeType:receiptState.mime})});
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok||!data.ok){
+      const msg=data.code==="not_configured"
+        ?"Scanner abhi configured nahi — Vercel mein GROQ_API_KEY lagao. Tab tak fields khud bhar kar Confirm kar sakte ho."
+        :(data.error||("Scan failed ("+res.status+")"))+" — fields khud bhar kar Confirm kar sakte ho.";
+      $("receiptSteps").innerHTML="✕ "+esc(msg);
+      showReceiptForm({category:"General",currency:db.currency},"Manual entry:");
+      return toast(msg,true);
+    }
+    const r=data.receipt||{};
+    const pct=Math.round((r.confidence||0)*100);
+    $("receiptSteps").innerHTML=`✓ Scan ho gaya — confidence <b>${pct}%</b>.`+
+      (pct<60?" <b>Fields gaur se check karo</b>, photo saaf nahi thi.":" Fields check karke Confirm karo.");
+    showReceiptForm(r,"");
+  }catch(e){
+    $("receiptSteps").innerHTML="✕ Scan nahi ho saka ("+esc(e.message||e)+") — fields khud bhar kar Confirm kar sakte ho.";
+    showReceiptForm({category:"General",currency:db.currency},"Manual entry:");
+  }
+}
+function cancelReceipt(){
+  receiptState=null;render();toast("Receipt scan cancelled");
+}
+async function confirmReceipt(){
+  if(!canWrite())return toast("Viewer role is read-only",true);
+  const vendor=$("rcVendor").value.trim();
+  const amount=parseFloat($("rcAmount").value);
+  const date=$("rcDate").value;
+  const cat=$("rcCat").value.trim()||"General";
+  const currency=($("rcCurrency")&&$("rcCurrency").value)||db.currency;
+  if(!amount||amount<=0)return toast("Total amount sahi likho",true);
+  if(!date)return toast("Date lazmi hai",true);
+  const rate=rateFor(currency);
+  const desc=vendor?("Receipt — "+vendor):"Receipt expense";
+  let saved;
+  try{
+    saved=await addTxWithJournal({id:uid(),date,desc,cat,type:"expense",amount,
+      currency,exchangeRate:rate,baseAmount:convertAmount(amount,currency,rate),
+      ...accountSnapshot("agentAccount")});
+  }catch(e){return fail(e)}
+  /* Attach the receipt photo to the new transaction (best effort — entry already saved) */
+  let attached=false;
+  if(receiptState&&receiptState.file&&cloud()&&PHASE3&&saved&&saved.id){
+    try{
+      const f=receiptState.file;
+      const safe=f.name.replace(/[^a-zA-Z0-9._-]/g,"_");
+      const path=wsId()+"/transaction/"+saved.id+"/"+Date.now()+"_"+safe;
+      const up=await sb.storage.from("receipts").upload(path,f,{contentType:f.type});
+      if(up.error)throw up.error;
+      const{data,error}=await sb.from("attachments").insert({owner_id:wsId(),
+        entity_type:"transaction",entity_id:saved.id,file_name:f.name,storage_path:path,
+        mime_type:f.type,size_bytes:f.size,uploaded_by:user.id}).select().single();
+      if(error){await sb.storage.from("receipts").remove([path]);throw error}
+      attached=true;
+      logAudit("create","attachments",f.name+" → Transaction: "+desc,data.id);
+    }catch(e){toast("Entry ban gayi, lekin receipt attach nahi hui: "+(e.message||e),true)}
+  }
+  receiptState=null;
+  if(cloud()){try{await loadCloud()}catch(e){}}
+  render(); /* reload then render so Overview totals refresh immediately */
+  $("receiptSteps").innerHTML=`✓ Expense add ho gaya: <b>${esc(desc)}</b> — <b>${fmtCur(amount,currency)}</b>`+
+    (currency!==db.currency?` = <b>${fmt(convertAmount(amount,currency,rate))}</b>`:"")+
+    `<br>✓ Balanced journal ban gaya, totals update ho gaye.`+
+    (attached?"<br>✓ Receipt photo transaction ke saath attach ho gayi.":"");
+  toast("Receipt expense added");
 }
 function viewTx(){
   const cats=[...new Set(db.transactions.map(t=>t.cat))];
