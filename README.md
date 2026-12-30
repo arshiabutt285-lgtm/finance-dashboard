@@ -171,3 +171,96 @@ reports/journal base currency mein. Bills par tax % (input tax), Reports/Tax mei
   changes audit mein nahi ayengi. Latest 500 entries dikhti hain.
 - Attachment delete sirf admin; upload admin/accountant; view sab roles (signed URL, 1 ghanta).
 - Tax report summary hai, tax filing nahi. Draft invoices output tax mein shamil nahi.
+
+## Phase 4 — Inventory, Payroll Runs, Projects, Notifications, Backup (v5)
+
+Naye modules: **Products & Inventory**, **Projects / Cost Centers**.
+Payroll upgrade: salary structure (basic + allowances − deductions = net),
+**payslip print/PDF**, **payroll run** per month (duplicate month blocked).
+Bell icon ab **notifications center** hai. Settings mein **full JSON backup
+export/import**.
+
+### Upgrade steps
+1. Supabase → **SQL Editor** → `supabase-schema-v5.sql` Run karo.
+   (Nayi tables: `products`, `stock_movements`, `projects`, `payroll_runs`,
+   `payslips`. Transactions/invoices/bills mein `project_id`, items mein
+   `product_id`, payroll mein allowances/deductions columns. Safe to re-run,
+   purana data delete nahi hota.)
+2. Naya code deploy karo — is dafa **`index.html` ke saath
+   `manifest.webmanifest`, `sw.js`, `icon.svg` bhi push karna hai** (PWA).
+3. Hard refresh + login. Chart mein Inventory, Cost of Goods Sold aur
+   Payroll Deductions Payable accounts khud add ho jayenge.
+
+### Test checklist
+1. **Products**: product add karo (price, cost, opening stock, reorder level).
+   Opening stock × cost ka Dr Inventory / Cr Owner Equity journal banna chahiye.
+   Stock reorder level se neeche jaye to Overview banner + bell notification.
+2. **Invoice sale**: invoice line mein product select karo (price khud ayega) →
+   **Create & send** → stock kam, movement "sale", COGS journal
+   Dr Cost of Goods Sold / Cr Inventory (qty × cost). Draft par stock nahi ghatta.
+   Invoice delete/edit par stock wapas + COGS journal reverse.
+3. **Restock bill**: bill mein product lines + **Purchase/restock** tick →
+   stock zyada, journal mein product hissa Dr Inventory, baaki Dr Expense.
+4. **Adjust stock**: in/out/adjust reason ke saath, movement history + journal.
+5. **Payroll**: employee basic/allowances/deductions ke saath add → net check →
+   month select karke **Run payroll** → payslips + Dr Salaries (gross) /
+   Cr Cash (net) / Cr Payroll Deductions Payable journal. Wahi month dobara
+   run karne par duplicate blocked message. **Payslip** print/PDF check karo.
+   Employee Edit/Delete pehle se hai, ab structure fields bhi edit hotay hain.
+6. **Projects**: project banao, transaction/invoice/bill par project tag karo →
+   Projects module + Reports mein Project P&L (income, expense, profit).
+7. **Notifications**: bell dabao — overdue invoices/bills, low stock, recurring
+   due, budget 90%+ alerts; click par seedha us module mein jata hai.
+8. **Backup**: Settings → Export full backup (JSON) download →
+   Import backup se wahi file do (admin only, confirm ke baad current data
+   replace). Attachments files, team aur audit log backup mein nahi hain.
+
+### Notes
+- Stock negative ja sakta hai agar invoice qty stock se zyada ho — system
+  block nahi karta, low-stock alert bata deta hai. Pehle restock karna behtar hai.
+- COGS product cost (base currency) se banta hai; invoice currency alag ho
+  to bhi COGS base currency mein rehta hai.
+- Manual stock in = Dr Inventory / Cr Owner Equity, out = Dr Other Expense /
+  Cr Inventory (cost value par).
+- Project P&L: income = tagged income transactions + sent invoices (ex-tax),
+  expense = tagged expense transactions + bills (ex-tax). Payments double
+  count nahi hotay.
+- Import IDs remap karke naye UUIDs banata hai, taake doosre workspace se
+  takrao na ho. Import ke baad attachments ke purane records saaf ho jatay
+  hain (files Storage mein reh sakti hain, dobara attach karna hoga).
+
+## Phase 5 — Email Invoice, PWA, Dashboard Polish (final)
+
+### Email invoice
+- Invoice row par **✉ Email** button: customer email (agar saved hai) ke saath
+  mail app mein draft khulta hai — invoice summary, items, total, paid,
+  balance aur reminder text ready hota hai. **Server email service connected
+  nahi hai** — bhejna mail app se khud dabana hai.
+- **Copy text** button wahi summary clipboard par deta hai (WhatsApp waghera ke liye).
+
+### PWA (installable app)
+- Files: `manifest.webmanifest`, `sw.js`, `icon.svg` — teeno `index.html` ke
+  saath deploy honay chahiyein.
+- Browser install prompt de to header mein **📲 Install App** button ayega;
+  warna browser menu se "Add to Home Screen / Install".
+- Service worker sirf **app shell** (page, manifest, icon) cache karta hai —
+  installed app offline khul jayegi, lekin **login aur data ke liye network
+  lazmi hai** (Supabase). Koi finance data cache nahi hota.
+- Kuch browsers SVG icon par install prompt nahi dete; wahan menu se install
+  phir bhi ho jata hai.
+
+### Dashboard polish
+- Overview par **This month vs last month** (income/expense/profit + change),
+  **Top customers** (invoiced total) aur **14-day expense trend sparkline**.
+- Charts pehle se hain: 6-month cashflow bars, expenses donut.
+
+### Final QA notes
+- Saare modules empty state mein bhi render hotay hain, koi dummy/sample
+  data code mein nahi hai — live account khaali start hota hai, numbers
+  sirf asal entries se bantay hain.
+- Role gating: viewer read-only (buttons hidden + inputs disabled + RLS),
+  accountant write lekin business-record delete nahi, admin full.
+  Backup import sirf admin.
+- Phase 4/5 live Supabase par test nahi hua — pehle v5 SQL run karke
+  upar wali checklist live par chalao, khaas taur par invoice stock/COGS,
+  payroll duplicate guard aur backup import (import se pehle export lazmi).
