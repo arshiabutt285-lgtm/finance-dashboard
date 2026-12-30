@@ -165,11 +165,11 @@ function fail(e){toast("Save failed: "+(e.message||e),true)}
 
 /* ----- Auth ----- */
 function authClick(){if(!sb)return toast("Supabase not configured yet — see README",true);
-  if(user){sb.auth.signOut()}else $("authModal").classList.add("open")}
+  if(user){sb.auth.signOut().then(()=>refreshAuth())}else $("authModal").classList.add("open")}
 function closeAuth(){$("authModal").classList.remove("open")}
 async function doLogin(){const{error}=await sb.auth.signInWithPassword(
   {email:$("authEmail").value.trim(),password:$("authPass").value});
-  if(error)return toast(error.message,true);closeAuth();toast("Welcome back")}
+  if(error)return toast(error.message,true);closeAuth();await refreshAuth();toast("Welcome back")}
 async function doRegister(){const{error}=await sb.auth.signUp(
   {email:$("authEmail").value.trim(),password:$("authPass").value});
   if(error)return toast(error.message,true);
@@ -524,6 +524,6 @@ $("globalSearch").addEventListener("input",e=>{const q=e.target.value.trim();
 $("bell").onclick=()=>toast(db.bills.filter(b=>b.status!=="paid").length+" unpaid bills · "+
   db.invoices.filter(i=>i.status==="overdue").length+" overdue invoices");
 save();render();
-
+if(sb){sb.auth.onAuthStateChange(()=>{refreshAuth()});refreshAuth()}
 </script>
 </body></html>
