@@ -56,7 +56,7 @@ footer{margin-top:34px;color:#7fa892;font-size:13px;text-align:center}
 <div class="row" style="margin-bottom:22px"><div class="coin" style="width:44px;height:44px;font-size:21px">$</div>
 <div><b>Finance<span class="lbl"> Admin</span></b><p class="sub" style="font-size:12px">General Dashboard</p></div></div>
 <div id="sideNav"></div>
-<p class="sub" id="sideNote" style="margin-top:20px;font-size:12px">Sample / local-only data.<br>No login or database.</p>
+<p class="sub" id="sideNote" style="margin-top:20px;font-size:12px">Live database connected.<br>Login to see your data.</p>
 </aside>
 <main>
 <div class="topbar">
@@ -67,9 +67,9 @@ footer{margin-top:34px;color:#7fa892;font-size:13px;text-align:center}
 <button class="btn ghost small" id="authBtn" onclick="authClick()">Login</button>
 </div>
 <div class="wrap">
-<div class="banner" id="modeBanner"><b>Sample data</b> — clear it in Settings and add your own entries. Stored only in this browser (localStorage). No bank connection.</div>
+<div class="banner" id="modeBanner"><b>Login to load your data.</b> Entries save to the live database, scoped to your account.</div>
 <div id="view"></div>
-<footer id="footNote">Sample / local-only dashboard. Totals are computed from your entries; nothing is sent anywhere.</footer>
+<footer id="footNote">Live dashboard. Totals are computed from your database entries.</footer>
 </div></main></div><div class="modal" id="authModal"><div class="box">
 <h2 style="margin-bottom:6px">Login</h2>
 <p class="muted" style="margin-bottom:16px">Login to load your own finance data from the database. New here? Register first, confirm your email, then login.</p>
@@ -87,26 +87,6 @@ const $=id=>document.getElementById(id);
 const uid=()=>Math.random().toString(36).slice(2,9);
 const today=()=>new Date().toISOString().slice(0,10);
 function monthOffset(n,day){const d=new Date();d.setMonth(d.getMonth()-n);d.setDate(day||10);return d.toISOString().slice(0,10)}
-function sample(){return{currency:"PKR",
-accounts:[{id:uid(),name:"Main Bank",type:"Bank",balance:845000},{id:uid(),name:"Cash",type:"Cash",balance:62000},{id:uid(),name:"Business Card",type:"Card",balance:-38500},{id:uid(),name:"Mobile Wallet",type:"Wallet",balance:27400}],
-transactions:[
-{id:uid(),date:monthOffset(5,8),desc:"Client project payment",cat:"Sales",type:"income",amount:320000,account:"Main Bank"},
-{id:uid(),date:monthOffset(5,15),desc:"Office rent",cat:"Rent",type:"expense",amount:85000,account:"Main Bank"},
-{id:uid(),date:monthOffset(4,6),desc:"Client project payment",cat:"Sales",type:"income",amount:285000,account:"Main Bank"},
-{id:uid(),date:monthOffset(4,18),desc:"Software subscriptions",cat:"Software",type:"expense",amount:24000,account:"Business Card"},
-{id:uid(),date:monthOffset(3,9),desc:"Consulting income",cat:"Services",type:"income",amount:410000,account:"Main Bank"},
-{id:uid(),date:monthOffset(3,20),desc:"Electricity bill",cat:"Utilities",type:"expense",amount:18500,account:"Cash"},
-{id:uid(),date:monthOffset(2,7),desc:"Client project payment",cat:"Sales",type:"income",amount:365000,account:"Main Bank"},
-{id:uid(),date:monthOffset(2,16),desc:"Marketing ads",cat:"Marketing",type:"expense",amount:46000,account:"Business Card"},
-{id:uid(),date:monthOffset(1,5),desc:"Consulting income",cat:"Services",type:"income",amount:440000,account:"Main Bank"},
-{id:uid(),date:monthOffset(1,14),desc:"Office rent",cat:"Rent",type:"expense",amount:85000,account:"Main Bank"},
-{id:uid(),date:monthOffset(0,4),desc:"Client project payment",cat:"Sales",type:"income",amount:390000,account:"Main Bank"},
-{id:uid(),date:monthOffset(0,9),desc:"Groceries and supplies",cat:"Food",type:"expense",amount:32750,account:"Cash"},
-{id:uid(),date:monthOffset(0,12),desc:"Internet bill",cat:"Utilities",type:"expense",amount:6500,account:"Mobile Wallet"}],
-invoices:[{id:uid(),client:"Alpha Studio",amount:180000,due:monthOffset(0,25),status:"pending"},{id:uid(),client:"Beta Traders",amount:95000,due:monthOffset(1,20),status:"overdue"},{id:uid(),client:"Gamma Labs",amount:240000,due:monthOffset(1,10),status:"paid"}],
-bills:[{id:uid(),name:"Electricity",amount:19200,due:monthOffset(0,22),status:"pending"},{id:uid(),name:"Internet",amount:6500,due:monthOffset(0,18),status:"pending"},{id:uid(),name:"Office rent",amount:85000,due:monthOffset(-0,1),status:"overdue"}],
-budgets:[{id:uid(),cat:"Food",limit:60000},{id:uid(),cat:"Utilities",limit:40000},{id:uid(),cat:"Marketing",limit:80000},{id:uid(),cat:"Software",limit:50000}],
-employees:[{id:uid(),name:"Ali — Developer",salary:180000,paid:false},{id:uid(),name:"Sara — Designer",salary:150000,paid:false},{id:uid(),name:"Omar — Support",salary:90000,paid:true}]}}
 /* ===== Supabase config — paste your project values here =====
    SUPABASE_ANON_KEY must be the publishable/anon key (frontend-safe, RLS protects data).
    NEVER paste the service_role key here. */
@@ -120,7 +100,7 @@ const cloud=()=>!!(sb&&user);
 function emptyDb(){return{currency:"PKR",accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[]}}
 let db;
 if(CONFIGURED){db=emptyDb()}
-else{try{db=JSON.parse(localStorage.getItem(KEY))||sample()}catch(e){db=sample()}}
+else{try{db=JSON.parse(localStorage.getItem(KEY))||emptyDb()}catch(e){db=emptyDb()}}
 function save(){if(!cloud())localStorage.setItem(KEY,JSON.stringify(db))}
 
 /* ----- Cloud data layer (Supabase, owner-scoped by RLS) ----- */
@@ -499,15 +479,14 @@ function viewSettings(){return`<h2 style="margin-bottom:16px">Settings</h2>
   ${["PKR","USD","EUR","GBP"].map(c=>`<option ${db.currency===c?"selected":""}>${c}</option>`).join("")}</select>
   <span class="muted">All amounts reformat instantly. Values are not converted, only the symbol changes.</span></div></div>
   <div class="panel"><h2>Data</h2><div class="row">
-  <button class="btn" onclick="clearSample()">Clear sample data</button>
-  <button class="btn ghost" onclick="resetSample()">Reset to sample data</button>
+  <button class="btn" onclick="deleteAllEntries()">Delete all my entries</button>
   <button class="btn ghost" onclick="exportCSV()">Export transactions CSV</button></div>
-  <p class="muted" style="margin-top:12px">${cloud()?"Data lives in your Supabase database, scoped to your login. Clearing deletes all your entries.":"Data lives in this browser's localStorage only. Clearing sample data empties everything to a zero state."}</p></div>`}
+  <p class="muted" style="margin-top:12px">${cloud()?"Data lives in your Supabase database, scoped to your login. Clearing deletes all your entries.":"Login first — your data lives in the database."}</p></div>`}
 async function setCurrency(c){const prev=db.currency;db.currency=c;
   if(cloud()){const{error}=await sb.from("profiles").update({currency:c}).eq("id",user.id);
     if(error){db.currency=prev;return fail(error)}}
   save();render();toast("Currency: "+c)}
-async function clearSample(){
+async function deleteAllEntries(){
   if(cloud()){
     if(!confirm("Delete ALL your finance entries from the database?"))return;
     try{for(const t of Object.keys(MAP)){
@@ -516,9 +495,6 @@ async function clearSample(){
     db={...emptyDb(),currency:db.currency};render();toast("All entries deleted");return}
   db={currency:db.currency,accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[]};
   save();render();toast("Cleared — add your own entries")}
-function resetSample(){
-  if(cloud())return toast("Sample data is local-mode only. Add your real entries instead.",true);
-  db=sample();save();render();toast("Sample data restored")}
 $("globalSearch").addEventListener("input",e=>{const q=e.target.value.trim();
   if(q){view="transactions";render();$("txSearch").value=q;filterTx()}});
 $("bell").onclick=()=>toast(db.bills.filter(b=>b.status!=="paid").length+" unpaid bills · "+
