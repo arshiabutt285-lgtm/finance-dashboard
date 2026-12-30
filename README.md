@@ -71,3 +71,49 @@ sab journal lines se calculate hotay hain, dummy numbers nahi.
 - Purani transactions (Phase 1 se pehle wali) ka journal nahi hai, is liye wo
   accounting reports mein nahi ayengi — reports sirf journal lines se banti hain.
 - Har module mein Edit/Delete hai, delete par confirmation ata hai.
+
+## Phase 2 — Business Features (v3)
+
+Naye modules: **Customers, Vendors, Recurring, Bank Reconciliation**.
+Invoices/Bills upgrade: line items, tax %, discount, draft/sent/partial/paid/overdue
+status (auto), partial payments, printable invoice (Print / Save PDF).
+Reports mein **Aged Receivables / Aged Payables** buckets
+(Current, 1–30, 31–60, 61–90, 90+ days).
+
+### Upgrade steps (existing live dashboard ke liye)
+1. Supabase → **SQL Editor** → `supabase-schema-v3.sql` ka poora content paste karke **Run** karo.
+   (Nayi tables: `customers`, `vendors`, `invoice_items`, `bill_items`, `payments`,
+   `recurring_templates`. Invoices/bills/transactions mein naye columns add hotay hain.
+   Purana data delete nahi hota. Safe to re-run.)
+2. Naya `index.html` deploy karo (GitHub push → Vercel auto-deploy), hard refresh karo.
+3. Login karo — "Tax Payable" chart account khud add ho jayega agar missing hai.
+
+### Test checklist
+1. **Customers** mein customer add karo → **Invoices** mein us customer ke liye
+   2 line items, tax % aur discount ke saath invoice **Create & send** karo.
+   Journal mein Dr Accounts Receivable / Cr Sales Revenue (+ Cr Tax Payable) banna chahiye.
+2. **Record payment** se aadhi payment daalo → status **partial**, balance kam,
+   journal Dr Cash / Cr Accounts Receivable. Baaki payment par status **paid**.
+3. **Print / PDF** dabao → saaf invoice print view, browser se Save as PDF.
+4. **Vendors** + **Bills**: bill banao (Dr Expense / Cr Accounts Payable),
+   partial payment daalo (Dr AP / Cr Cash), status partial → paid.
+5. **Recurring**: monthly rent template banao next date aaj ki → banner/toast ayega →
+   **Post due** dabao → transaction + journal banega, next date agle mahine chali jayegi.
+   Kuch bhi khud-ba-khud post nahi hota, Post due dabana lazmi hai.
+6. **Bank Reconciliation**: CSV paste/upload karo
+   (`date,description,amount`, credit +, debit −; ya alag debit/credit columns) →
+   **Match statement** → matched list dekho → **Mark matched as reconciled**.
+   Matching: same amount, same direction, date 3 din ke andar.
+7. **Reports** → Aged Receivables/Payables buckets check karo.
+
+### Notes
+- Invoice **draft** par journal nahi banta; **Send** par receivable journal banta hai.
+  Draft invoice aged receivables mein shamil nahi.
+- Discount tax se pehle lagta hai: tax = (subtotal − discount) × tax%.
+- Payment balance se zyada nahi ho sakti.
+- Overview Income/Expenses ab Profit & Loss (journal) se atay hain, taake invoice/bill
+  accrual entries bhi shamil hon. Pending Invoices / Overdue Bills balance dikhatay hain.
+- Invoice edit mein due date, tax % aur discount badalta hai aur journal dobara post hota hai;
+  line items edit karne ke liye invoice delete karke dobara banao.
+- Delete invoice/bill us ke payments aur journals bhi delete karta hai (confirmation ke baad).
+- "Delete all my entries" chart accounts aur customers/vendors ko rehne deta hai.

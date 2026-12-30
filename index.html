@@ -38,7 +38,9 @@ input,select{background:#07130f;border:1px solid #24513c;color:#e8f5ee;border-ra
 .btn.ghost{background:transparent;border:1px solid #24513c;color:#cfe9da}.btn.small{padding:6px 11px;font-size:13px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .badge{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:800}
-.paid{background:rgba(52,211,153,.18);color:#34d399}.pending{background:rgba(233,199,103,.18);color:#e9c767}.overdue{background:rgba(251,113,133,.18);color:#fb7185}
+.paid{background:rgba(52,211,153,.18);color:#34d399}.pending,.sent,.partial{background:rgba(233,199,103,.18);color:#e9c767}.overdue{background:rgba(251,113,133,.18);color:#fb7185}.draft{background:rgba(159,199,178,.18);color:#9fc7b2}
+#printArea{display:none}
+@media print{body{background:#fff}.layout,.modal,.toast{display:none!important}#printArea{display:block;color:#111;background:#fff;padding:40px;font-family:Arial,sans-serif}#printArea table{width:100%}#printArea th,#printArea td{border-bottom:1px solid #ddd;color:#111;padding:10px 8px}}
 .bar{height:10px;background:#123024;border-radius:99px;overflow:hidden;margin:8px 0 14px}
 .bar i{display:block;height:100%;background:linear-gradient(90deg,#10b981,#e9c767);border-radius:99px;transition:width .8s}
 .agent{border:1px solid rgba(212,175,55,.55);background:linear-gradient(160deg,rgba(212,175,55,.12),#0a1a13)}
@@ -80,7 +82,7 @@ footer{margin-top:34px;color:#7fa892;font-size:13px;text-align:center}
 <button class="btn ghost" onclick="doForgot()">Forgot password</button>
 <button class="btn ghost" onclick="closeAuth()">Close</button></div>
 </div></div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast"></div><div id="printArea"></div>
 <script>
 const KEY="finance-general-v1";
 const $=id=>document.getElementById(id);
@@ -97,7 +99,8 @@ const sb = CONFIGURED && window.supabase ? window.supabase.createClient(SUPABASE
   {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storage:window.localStorage,storageKey:"finance-dashboard-auth"}}) : null;
 let user=null;
 const cloud=()=>!!(sb&&user);
-function emptyDb(){return{currency:"PKR",accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[],chartAccounts:[],journalEntries:[]}}
+function emptyDb(){return{currency:"PKR",accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[],chartAccounts:[],journalEntries:[],customers:[],vendors:[],payments:[],recurring:[]}}
+let PHASE2=true;
 let db;
 if(CONFIGURED){db=emptyDb()}
 else{try{db=JSON.parse(localStorage.getItem(KEY))||emptyDb()}catch(e){db=emptyDb()}}
@@ -105,14 +108,21 @@ function save(){if(!cloud())localStorage.setItem(KEY,JSON.stringify(db))}
 
 /* ----- Cloud data layer (Supabase, owner-scoped by RLS) ----- */
 const MAP={
- transactions:{to:r=>({id:r.id,date:r.tx_date,desc:r.description,cat:r.category,type:r.tx_type,amount:+r.amount,account:r.account||"",accountId:r.account_id||null,journalId:r.journal_entry_id||null}),
-   from:t=>({tx_date:t.date,description:t.desc,category:t.cat,tx_type:t.type,amount:t.amount,account:t.account||"",account_id:t.accountId||null,journal_entry_id:t.journalId||null})},
+ transactions:{to:r=>({id:r.id,date:r.tx_date,desc:r.description,cat:r.category,type:r.tx_type,amount:+r.amount,account:r.account||"",accountId:r.account_id||null,journalId:r.journal_entry_id||null,reconciled:!!r.reconciled}),
+   from:t=>({tx_date:t.date,description:t.desc,category:t.cat,tx_type:t.type,amount:t.amount,account:t.account||"",account_id:t.accountId||null,journal_entry_id:t.journalId||null,...(PHASE2?{reconciled:!!t.reconciled}:{})})},
  accounts:{to:r=>({id:r.id,name:r.name,type:r.type,balance:+r.balance}),
    from:a=>({name:a.name,type:a.type,balance:a.balance})},
- invoices:{to:r=>({id:r.id,client:r.client,amount:+r.amount,due:r.due_date,status:r.status}),
-   from:i=>({client:i.client,amount:i.amount,due_date:i.due,status:i.status})},
- bills:{to:r=>({id:r.id,name:r.name,amount:+r.amount,due:r.due_date,status:r.status}),
-   from:b=>({name:b.name,amount:b.amount,due_date:b.due,status:b.status})},
+ invoices:{to:r=>({id:r.id,client:r.client,amount:+r.amount,due:r.due_date,status:r.status,customerId:r.customer_id||null,
+     taxPercent:+r.tax_percent||0,discount:+r.discount||0,amountPaid:+r.amount_paid||0,issueDate:r.issue_date||null,journalId:r.journal_entry_id||null,items:[]}),
+   from:i=>({client:i.client,amount:i.amount,due_date:i.due,
+     status:PHASE2?i.status:(i.status==="paid"?"paid":i.status==="overdue"?"overdue":"pending"),
+     ...(PHASE2?{customer_id:i.customerId||null,tax_percent:i.taxPercent||0,discount:i.discount||0,
+       amount_paid:i.amountPaid||0,issue_date:i.issueDate||today(),journal_entry_id:i.journalId||null}:{})})},
+ bills:{to:r=>({id:r.id,name:r.name,amount:+r.amount,due:r.due_date,status:r.status,vendorId:r.vendor_id||null,
+     amountPaid:+r.amount_paid||0,cat:r.category||"Utilities",journalId:r.journal_entry_id||null,items:[]}),
+   from:b=>({name:b.name,amount:b.amount,due_date:b.due,
+     status:PHASE2?b.status:(b.status==="paid"?"paid":b.status==="overdue"?"overdue":"pending"),
+     ...(PHASE2?{vendor_id:b.vendorId||null,amount_paid:b.amountPaid||0,category:b.cat||"Utilities",journal_entry_id:b.journalId||null}:{})})},
  budgets:{to:r=>({id:r.id,cat:r.category,limit:+r.limit_amount}),
    from:b=>({category:b.cat,limit_amount:b.limit})},
  payroll:{to:r=>({id:r.id,name:r.name,salary:+r.salary,paid:!!r.paid}),
@@ -126,7 +136,7 @@ async function cloudDelete(table,id){
   const{error}=await sb.from(table).delete().eq("id",id);if(error)throw error}
 const STANDARD_CHART=[
  ["1000","Cash","Asset","Debit"],["1010","Bank","Asset","Debit"],
- ["1200","Accounts Receivable","Asset","Debit"],["2000","Accounts Payable","Liability","Credit"],
+ ["1200","Accounts Receivable","Asset","Debit"],["2000","Accounts Payable","Liability","Credit"],["2100","Tax Payable","Liability","Credit"],
  ["3000","Owner Equity","Equity","Credit"],["4000","Sales Revenue","Income","Credit"],
  ["4100","Service Revenue","Income","Credit"],["5000","Rent","Expense","Debit"],
  ["5100","Utilities","Expense","Debit"],["5200","Salaries","Expense","Debit"],
@@ -144,6 +154,18 @@ async function seedChartIfEmpty(){
     save();
   }
 }
+async function ensureTaxPayable(){
+  if(!db.chartAccounts.length||db.chartAccounts.some(a=>a.name==="Tax Payable"))return;
+  const obj={id:uid(),code:"2100",name:"Tax Payable",type:"Liability",normal:"Credit"};
+  if(db.chartAccounts.some(a=>a.code==="2100"))obj.code="2110";
+  if(cloud()){
+    const{data,error}=await sb.from("chart_accounts")
+      .insert({owner_id:user.id,code:obj.code,name:obj.name,account_type:obj.type,normal_balance:obj.normal}).select().single();
+    if(error){console.warn("Tax Payable seed failed",error.message);return}
+    obj.id=data.id;
+  }
+  db.chartAccounts.push(obj); save();
+}
 async function loadCloud(){
   const tables=Object.keys(MAP);
   const results=await Promise.all(tables.map(t=>sb.from(t).select("*").order("created_at",{ascending:false})));
@@ -159,12 +181,28 @@ async function loadCloud(){
   const accountingMissing=!!(chartRes.error||entryRes.error||lineRes.error);
   if(accountingMissing)console.warn("Accounting tables missing — run supabase-schema-v2.sql");
   const linesBy={};(lineRes.data||[]).forEach(l=>{(linesBy[l.entry_id]=linesBy[l.entry_id]||[]).push({id:l.id,accountId:l.account_id,debit:+l.debit,credit:+l.credit})});
+  const p2=await Promise.all(["customers","vendors","invoice_items","bill_items","payments","recurring_templates"]
+    .map(t=>sb.from(t).select("*").order("created_at",{ascending:false})));
+  PHASE2=!p2.some(r=>r.error);
+  const invItems={},billItems={};
+  if(PHASE2){
+    (p2[2].data||[]).forEach(r=>{(invItems[r.invoice_id]=invItems[r.invoice_id]||[]).push({id:r.id,desc:r.description,qty:+r.qty,rate:+r.rate})});
+    (p2[3].data||[]).forEach(r=>{(billItems[r.bill_id]=billItems[r.bill_id]||[]).push({id:r.id,desc:r.description,qty:+r.qty,rate:+r.rate})});
+    by.invoices.forEach(i=>i.items=invItems[i.id]||[]);
+    by.bills.forEach(b=>b.items=billItems[b.id]||[]);
+  }
   db={currency,accounts:by.accounts,transactions:by.transactions,invoices:by.invoices,
       bills:by.bills,budgets:by.budgets,employees:by.payroll,
+      customers:PHASE2?(p2[0].data||[]).map(r=>({id:r.id,name:r.name,email:r.email||"",phone:r.phone||"",address:r.address||"",notes:r.notes||""})):[],
+      vendors:PHASE2?(p2[1].data||[]).map(r=>({id:r.id,name:r.name,email:r.email||"",phone:r.phone||"",address:r.address||"",notes:r.notes||""})):[],
+      payments:PHASE2?(p2[4].data||[]).map(r=>({id:r.id,kind:r.kind,invoiceId:r.invoice_id,billId:r.bill_id,amount:+r.amount,date:r.paid_date,method:r.method||"Cash",journalId:r.journal_entry_id||null})):[],
+      recurring:PHASE2?(p2[5].data||[]).map(r=>({id:r.id,name:r.name,type:r.tx_type,cat:r.category,amount:+r.amount,frequency:r.frequency,nextDate:r.next_date,active:r.active!==false})):[],
       chartAccounts:(chartRes.data||[]).map(r=>({id:r.id,code:r.code,name:r.name,type:r.account_type,normal:r.normal_balance})),
       journalEntries:accountingMissing?[]:(entryRes.data||[]).map(r=>({id:r.id,date:r.entry_date,memo:r.memo,source:r.source,lines:linesBy[r.id]||[]}))};
   if(accountingMissing){setTimeout(()=>toast("Run supabase-schema-v2.sql in Supabase SQL Editor to enable accounting",true),600);return}
+  if(!PHASE2)setTimeout(()=>toast("Run supabase-schema-v3.sql in Supabase SQL Editor to enable Phase 2 features",true),900);
   await seedChartIfEmpty();
+  await ensureTaxPayable();
 }
 /* Insert helper: cloud writes first (real id), local mode just adds. Throws on DB error. */
 async function addRow(table,obj,listKey,front){
@@ -298,10 +336,20 @@ async function handleSession(session){
     user=session&&session.user?session.user:null;
     if(user){try{await loadCloud()}catch(e){toast("Data load failed: "+e.message,true)}}
     else{db=emptyDb(); if(!CONFIGURED){try{db=JSON.parse(localStorage.getItem(KEY))||emptyDb()}catch(e){db=emptyDb()}
-      db.chartAccounts=db.chartAccounts||[]; db.journalEntries=db.journalEntries||[]; await seedChartIfEmpty()}}
+      db.chartAccounts=db.chartAccounts||[]; db.journalEntries=db.journalEntries||[];
+      db.customers=db.customers||[];db.vendors=db.vendors||[];db.payments=db.payments||[];db.recurring=db.recurring||[];
+      db.invoices.forEach(i=>{i.items=i.items||[];i.amountPaid=i.amountPaid||0});
+      db.bills.forEach(b=>{b.items=b.items||[];b.amountPaid=b.amountPaid||0});
+      await seedChartIfEmpty(); await ensureTaxPayable()}}
   }finally{refreshingAuth=false}
   if(user)closeAuth();
   updateChrome();render();
+  if(user||!CONFIGURED){
+    const due=(db.recurring||[]).filter(r=>r.active&&r.nextDate<=today()).length;
+    const key="dueToast:"+(user?user.id:"local")+":"+today();
+    if(due&&!sessionStorage.getItem(key)){sessionStorage.setItem(key,"1");
+      setTimeout(()=>toast(due+" recurring transaction(s) due — open Recurring and press Post due"),700)}
+  }
   if(pendingSession!==undefined){const next=pendingSession;pendingSession=undefined;handleSession(next)}
 }
 async function refreshAuth(){
@@ -330,11 +378,14 @@ const SYM={PKR:"Rs ",USD:"$ ",EUR:"€ ",GBP:"£ "};
 const fmt=n=>(SYM[db.currency]||"")+Math.round(n).toLocaleString("en-US");
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const sum=(arr,f)=>arr.reduce((a,x)=>a+f(x),0);
-function totals(){const inc=sum(db.transactions.filter(t=>t.type==="income"),t=>t.amount);
-const exp=sum(db.transactions.filter(t=>t.type==="expense"),t=>t.amount);
-return{balance:ledgerBalance(),inc,exp,profit:inc-exp,
-pendingInv:sum(db.invoices.filter(i=>i.status==="pending"),i=>i.amount),
-overdueBills:sum(db.bills.filter(b=>b.status==="overdue"),b=>b.amount)}}
+function totals(){
+  let inc,exp;
+  if(db.journalEntries.length){const pl=profitLoss();inc=pl.totalIncome;exp=pl.totalExpenses}
+  else{inc=sum(db.transactions.filter(t=>t.type==="income"),t=>t.amount);
+       exp=sum(db.transactions.filter(t=>t.type==="expense"),t=>t.amount)}
+  return{balance:ledgerBalance(),inc,exp,profit:inc-exp,
+  pendingInv:sum(db.invoices.filter(i=>invoiceStatus(i)!=="paid"&&invoiceStatus(i)!=="draft"),i=>invoiceBalance(i)),
+  overdueBills:sum(db.bills.filter(b=>billStatus(b)==="overdue"),b=>billBalance(b))}}
 
 /* ---------- Agent parser ---------- */
 function parseAgent(text){
@@ -403,7 +454,9 @@ function donutChart(){
 /* ---------- Views ---------- */
 const MODULES=[["overview","▦","Overview"],["chart","🗂","Chart of Accounts"],["journal","📒","Journal"],
 ["ledger","📚","General Ledger"],["transactions","⇄","Transactions"],["accounts","🏦","Accounts"],
+["customers","🤝","Customers"],["vendors","🏭","Vendors"],
 ["invoices","🧾","Invoices"],["bills","💡","Bills & Expenses"],["budgets","🎯","Budgets"],
+["recurring","🔁","Recurring"],["reconcile","🏦","Bank Reconciliation"],
 ["reports","📊","Reports"],["tax","🧮","Tax"],["payroll","👥","Payroll"],["settings","⚙","Settings"]];
 let view="overview";
 function kpi(icon,label,val,cls,trend){return`<div class="card"><h3>${icon} ${label}</h3>
@@ -416,7 +469,7 @@ function accountSnapshot(selId){
 function accountOptions(selId){return`<select id="${selId}"><option value="">Cash</option>
   ${db.accounts.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join("")}</select>`}
 function txTable(list){return`<table><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th>Amount</th><th></th></tr>
-${list.map(t=>`<tr><td>${t.date}</td><td>${esc(t.desc)}</td><td>${esc(t.cat)}</td><td>${esc(t.account||"-")}</td>
+${list.map(t=>`<tr><td>${t.date}</td><td>${esc(t.desc)}</td><td>${esc(t.cat)}${t.reconciled?' <span class="badge paid">reconciled</span>':""}</td><td>${esc(t.account||"-")}</td>
 <td class="${t.type==="income"?"up":"down"}"><b>${t.type==="income"?"+":"−"}${fmt(t.amount)}</b></td>
 <td><div class="row"><button class="btn ghost small" onclick="editTx('${t.id}')">Edit</button><button class="btn ghost small" onclick="delTx('${t.id}')">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="6" class="muted">No transactions</td></tr>'}</table>`}
 function render(){
@@ -424,9 +477,11 @@ function render(){
    `<button class="sidebtn ${view===v?"active":""}" onclick="go('${v}')"><span>${ic}</span><span class="lbl">${l}</span></button>`).join("");
   const T=totals();
   $("topCurrency").textContent=db.currency;
-  $("bellBadge").textContent=db.bills.filter(b=>b.status!=="paid").length+db.invoices.filter(i=>i.status==="overdue").length;
-  const V={overview:viewOverview,chart:viewChart,journal:viewJournal,ledger:viewLedger,transactions:viewTx,accounts:viewAccounts,invoices:viewInvoices,
-   bills:viewBills,budgets:viewBudgets,reports:viewReports,tax:viewTax,payroll:viewPayroll,settings:viewSettings};
+  $("bellBadge").textContent=db.bills.filter(b=>billStatus(b)!=="paid").length+db.invoices.filter(i=>invoiceStatus(i)==="overdue").length+(db.recurring||[]).filter(r=>r.active&&r.nextDate<=today()).length;
+  const V={overview:viewOverview,chart:viewChart,journal:viewJournal,ledger:viewLedger,transactions:viewTx,accounts:viewAccounts,
+   customers:viewCustomers,vendors:viewVendors,invoices:viewInvoices,
+   bills:viewBills,budgets:viewBudgets,recurring:viewRecurring,reconcile:viewReconcile,
+   reports:viewReports,tax:viewTax,payroll:viewPayroll,settings:viewSettings};
   $("view").innerHTML=V[view](T);
   if(view==="tax")calcTax();
 }
@@ -443,16 +498,16 @@ function viewOverview(T){
   ${kpi("📈","Income",fmt(T.inc),"up","▲ all recorded income")}
   ${kpi("📉","Expenses",fmt(T.exp),"down","▼ all recorded expenses")}
   ${kpi("🏆","Savings / Profit",fmt(T.profit),T.profit>=0?"up":"down",T.inc?Math.round(T.profit/T.inc*100)+"% of income":"—")}
-  ${kpi("🧾","Pending Invoices",fmt(T.pendingInv),"gold",db.invoices.filter(i=>i.status==="pending").length+" waiting")}
-  ${kpi("⚠","Overdue Bills",fmt(T.overdueBills),"down",db.bills.filter(b=>b.status==="overdue").length+" overdue")}
+  ${kpi("🧾","Pending Invoices",fmt(T.pendingInv),"gold",db.invoices.filter(i=>!["paid","draft"].includes(invoiceStatus(i))).length+" waiting (balance)")}
+  ${kpi("⚠","Overdue Bills",fmt(T.overdueBills),"down",db.bills.filter(b=>billStatus(b)==="overdue").length+" overdue (balance)")}
   </div>
   <div class="two"><div class="panel"><h2>Cashflow — last 6 months</h2>${cashflowChart()}</div>
   <div class="panel"><h2>Expenses by category</h2>${donutChart()}</div></div>
   <div class="two"><div class="panel"><h2>Recent transactions</h2>${txTable(recent)}</div>
-  <div class="panel"><h2>Upcoming bills</h2>${db.bills.filter(b=>b.status!=="paid").map(b=>
+  <div class="panel"><h2>Upcoming bills</h2>${db.bills.filter(b=>billStatus(b)!=="paid").map(b=>
    `<div class="row" style="justify-content:space-between;padding:9px 0;border-bottom:1px solid #173528">
    <span>${esc(b.name)}<br><small class="muted">Due ${b.due}</small></span>
-   <span><b>${fmt(b.amount)}</b> <span class="badge ${b.status}">${b.status}</span></span></div>`).join("")||'<p class="muted">No upcoming bills</p>'}</div></div>`;
+   <span><b>${fmt(billBalance(b))}</b> <span class="badge ${billStatus(b)}">${billStatus(b)}</span></span></div>`).join("")||'<p class="muted">No upcoming bills</p>'}</div></div>`;
 }
 async function runAgent(){
   const text=$("agentText").value.trim();if(!text)return toast("Type an entry first");
@@ -555,85 +610,626 @@ async function delAccount(id){
   if(!confirm("Delete this account? Old transactions keep their original account name."))return;
   try{if(cloud())await cloudDelete("accounts",id)}catch(e){return fail(e)}
   db.accounts=db.accounts.filter(a=>a.id!==id);save();render();toast("Account deleted")}
-function viewInvoices(){return`<h2 style="margin-bottom:16px">Invoices</h2>
-  <div class="panel" style="margin-top:0"><h2>Create invoice</h2><div class="row">
-  <input id="invClient" placeholder="Client name"><input id="invAmount" type="number" placeholder="Amount">
-  <input id="invDue" type="date"><button class="btn" onclick="addInvoice()">Create</button></div></div>
-  <div class="panel"><table><tr><th>Client</th><th>Amount</th><th>Due</th><th>Status</th><th>Actions</th></tr>
-  ${db.invoices.map(i=>`<tr><td>${esc(i.client)}</td><td><b>${fmt(i.amount)}</b></td><td>${i.due}</td>
-  <td><span class="badge ${i.status}">${i.status}</span></td><td><div class="row">
-  ${i.status!=="paid"?`<button class="btn small" onclick="payInvoice('${i.id}')">Mark paid</button>
+/* ---------- Phase 2: Customers, Vendors, Invoices, Bills, Payments, Recurring, Reconciliation ---------- */
+const round2=n=>Math.round(n*100)/100;
+function invoiceTotals(items,taxPercent,discount){
+  const subtotal=round2(sum(items||[],i=>(+i.qty||0)*(+i.rate||0)));
+  const disc=Math.min(Math.max(0,+discount||0),subtotal);
+  const taxable=round2(subtotal-disc);
+  const tax=round2(taxable*(+taxPercent||0)/100);
+  return{subtotal,discount:disc,taxable,tax,total:round2(taxable+tax)};
+}
+function invoiceBalance(i){return round2(Math.max(0,(+i.amount||0)-(+i.amountPaid||0)))}
+function billBalance(b){return round2(Math.max(0,(+b.amount||0)-(+b.amountPaid||0)))}
+function invoiceStatus(i){
+  if((+i.amountPaid||0)>=(+i.amount||0)&&(+i.amount||0)>0)return"paid";
+  if(i.status==="draft")return"draft";
+  if(i.due&&i.due<today())return"overdue";
+  if((+i.amountPaid||0)>0)return"partial";
+  return"sent";
+}
+function billStatus(b){
+  if((+b.amountPaid||0)>=(+b.amount||0)&&(+b.amount||0)>0)return"paid";
+  if(b.due&&b.due<today())return"overdue";
+  if((+b.amountPaid||0)>0)return"partial";
+  return"pending";
+}
+function agedBucket(due,todayStr){
+  const days=Math.floor((new Date(todayStr)-new Date(due))/86400000);
+  if(days<=0)return"current";
+  if(days<=30)return"d1_30";
+  if(days<=60)return"d31_60";
+  if(days<=90)return"d61_90";
+  return"d90plus";
+}
+function advanceDate(dateStr,frequency){
+  const d=new Date(dateStr+"T00:00:00Z");
+  if(frequency==="weekly")d.setUTCDate(d.getUTCDate()+7);
+  else{const day=d.getUTCDate();d.setUTCMonth(d.getUTCMonth()+1);
+    if(d.getUTCDate()<day)d.setUTCDate(0)} /* clamp e.g. Jan 31 -> Feb 28 */
+  return d.toISOString().slice(0,10);
+}
+function splitCSVLine(line){
+  const out=[];let cur="",q=false;
+  for(let i=0;i<line.length;i++){const c=line[i];
+    if(q){if(c==='"'){if(line[i+1]==='"'){cur+='"';i++}else q=false}else cur+=c}
+    else if(c==='"')q=true;
+    else if(c===","||c===";"||c==="\t"){out.push(cur.trim());cur=""}
+    else cur+=c}
+  out.push(cur.trim());return out;
+}
+function parseStatementDate(v){
+  v=String(v||"").trim();if(!v)return null;
+  let m=v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if(m)return m[1]+"-"+m[2].padStart(2,"0")+"-"+m[3].padStart(2,"0");
+  m=v.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/); /* DD/MM/YYYY */
+  if(m)return m[3]+"-"+m[2].padStart(2,"0")+"-"+m[1].padStart(2,"0");
+  const d=new Date(v);
+  if(!isNaN(d))return d.toISOString().slice(0,10);
+  return null;
+}
+function parseStatementCSV(text){
+  const lines=String(text||"").split(/\r?\n/).filter(l=>l.trim());
+  if(!lines.length)return[];
+  const rows=lines.map(splitCSVLine);
+  let dateI=0,descI=1,amtI=2,debitI=-1,creditI=-1,start=0;
+  const head=rows[0].map(h=>h.toLowerCase());
+  if(head.some(h=>/date|amount|debit|credit|description|narration|details/.test(h))){
+    start=1;
+    head.forEach((h,i)=>{
+      if(/date/.test(h))dateI=i;
+      else if(/desc|narration|details|particular/.test(h))descI=i;
+      else if(/debit|withdraw/.test(h))debitI=i;
+      else if(/credit|deposit/.test(h))creditI=i;
+      else if(/amount|value/.test(h))amtI=i;
+    });
+  }
+  const num=v=>{const n=parseFloat(String(v||"").replace(/[^0-9.\-()]/g,"").replace(/^\((.*)\)$/,"-$1"));return isNaN(n)?0:n};
+  const out=[];
+  for(let i=start;i<rows.length;i++){
+    const r=rows[i],date=parseStatementDate(r[dateI]);
+    if(!date)continue;
+    let amount;
+    if(debitI>=0||creditI>=0)amount=num(r[creditI])-Math.abs(num(r[debitI]));
+    else amount=num(r[amtI]);
+    if(!amount)continue;
+    out.push({date,desc:r[descI]||"",amount:round2(amount)});
+  }
+  return out;
+}
+function matchStatement(lines,txs){
+  const used=new Set(),matched=[],unmatched=[];
+  lines.forEach(line=>{
+    let best=null,bestDiff=99;
+    txs.forEach(t=>{
+      if(used.has(t.id)||t.reconciled)return;
+      if(Math.abs(Math.abs(line.amount)-t.amount)>0.01)return;
+      if(line.amount>0&&t.type!=="income")return;
+      if(line.amount<0&&t.type!=="expense")return;
+      const diff=Math.abs(Math.floor((new Date(line.date)-new Date(t.date))/86400000));
+      if(diff<=3&&diff<bestDiff){best=t;bestDiff=diff}
+    });
+    if(best){used.add(best.id);matched.push({line,tx:best,diffDays:bestDiff})}
+    else unmatched.push(line);
+  });
+  return{matched,unmatched,unmatchedTx:txs.filter(t=>!used.has(t.id)&&!t.reconciled)};
+}
+function phase2Guard(){
+  if(cloud()&&!PHASE2){toast("Run supabase-schema-v3.sql first, then refresh",true);return true}
+  return false;
+}
+function phase2Notice(){
+  return PHASE2?"":'<div class="banner"><b>Phase 2 database tables missing.</b> Run supabase-schema-v3.sql in Supabase SQL Editor, then refresh.</div>';
+}
+/* ----- Customers & Vendors ----- */
+function customerOwed(c){
+  return round2(sum(db.invoices.filter(i=>(i.customerId===c.id||(!i.customerId&&i.client===c.name))&&invoiceStatus(i)!=="draft"),
+    i=>invoiceBalance(i)));
+}
+function vendorOwed(v){
+  return round2(sum(db.bills.filter(b=>b.vendorId===v.id||(!b.vendorId&&b.name===v.name)),b=>billBalance(b)));
+}
+function contactView(kind){
+  const isCust=kind==="customers",list=isCust?db.customers:db.vendors;
+  const owed=isCust?customerOwed:vendorOwed;
+  return`<h2 style="margin-bottom:16px">${isCust?"Customers":"Vendors"}</h2>${phase2Notice()}
+  <div class="panel" style="margin-top:0"><h2>Add ${isCust?"customer":"vendor"}</h2><div class="row">
+  <input id="ctName" placeholder="Name" style="flex:1;min-width:180px">
+  <input id="ctEmail" placeholder="Email"><input id="ctPhone" placeholder="Phone">
+  <input id="ctAddress" placeholder="Address" style="flex:1;min-width:180px">
+  <button class="btn" onclick="addContact('${kind}')">Add</button></div></div>
+  <div class="panel"><table><tr><th>Name</th><th>Contact</th><th>${isCust?"Balance owed to you":"Balance you owe"}</th><th></th></tr>
+  ${list.map(c=>`<tr><td><b>${esc(c.name)}</b>${c.address?`<br><small class="muted">${esc(c.address)}</small>`:""}</td>
+  <td>${esc(c.email||"")}${c.email&&c.phone?"<br>":""}${esc(c.phone||"")}</td>
+  <td><b class="${owed(c)>0?"gold":""}">${fmt(owed(c))}</b></td>
+  <td><div class="row"><button class="btn ghost small" onclick="editContact('${kind}','${c.id}')">Edit</button>
+  <button class="btn ghost small" onclick="delContact('${kind}','${c.id}')">Delete</button></div></td></tr>`).join("")
+  ||`<tr><td colspan="4" class="muted">No ${kind} yet</td></tr>`}</table></div>`;
+}
+function viewCustomers(){return contactView("customers")}
+function viewVendors(){return contactView("vendors")}
+async function addContact(kind){
+  if(phase2Guard())return;
+  const name=$("ctName").value.trim();if(!name)return toast("Name needed");
+  const obj={id:uid(),name,email:$("ctEmail").value.trim(),phone:$("ctPhone").value.trim(),address:$("ctAddress").value.trim(),notes:""};
+  try{
+    if(cloud()&&PHASE2){const{data,error}=await sb.from(kind)
+      .insert({owner_id:user.id,name:obj.name,email:obj.email,phone:obj.phone,address:obj.address,notes:""}).select().single();
+      if(error)throw error;obj.id=data.id}
+    db[kind].push(obj);
+  }catch(e){return fail(e)}
+  save();render();toast((kind==="customers"?"Customer":"Vendor")+" added")}
+async function editContact(kind,id){
+  const c=db[kind].find(x=>x.id===id);if(!c)return;
+  const name=prompt("Name",c.name);if(name===null||!name.trim())return;
+  const email=prompt("Email",c.email||"");if(email===null)return;
+  const phone=prompt("Phone",c.phone||"");if(phone===null)return;
+  const address=prompt("Address",c.address||"");if(address===null)return;
+  try{if(cloud()&&PHASE2)await cloudUpdate(kind,id,{name:name.trim(),email,phone,address});
+    Object.assign(c,{name:name.trim(),email,phone,address})}catch(e){return fail(e)}
+  save();render();toast("Updated")}
+async function delContact(kind,id){
+  if(!confirm("Delete this "+(kind==="customers"?"customer":"vendor")+"? Linked invoices/bills keep their snapshot name."))return;
+  try{if(cloud()&&PHASE2)await cloudDelete(kind,id)}catch(e){return fail(e)}
+  db[kind]=db[kind].filter(c=>c.id!==id);
+  if(kind==="customers")db.invoices.forEach(i=>{if(i.customerId===id)i.customerId=null});
+  else db.bills.forEach(b=>{if(b.vendorId===id)b.vendorId=null});
+  save();render();toast("Deleted")}
+/* ----- Invoice / bill items persistence ----- */
+async function saveItems(table,refKey,refId,items){
+  if(!(cloud()&&PHASE2))return items.map(i=>({id:i.id||uid(),...i}));
+  const{error:delErr}=await sb.from(table).delete().eq(refKey,refId);
+  if(delErr)throw delErr;
+  if(!items.length)return[];
+  const{data,error}=await sb.from(table).insert(items.map(i=>({
+    owner_id:user.id,[refKey]:refId,description:i.desc,qty:i.qty,rate:i.rate}))).select();
+  if(error)throw error;
+  return(data||[]).map(r=>({id:r.id,desc:r.description,qty:+r.qty,rate:+r.rate}));
+}
+async function invoiceJournal(inv){
+  await seedChartIfEmpty();await ensureTaxPayable();
+  const ar=chartByName("Accounts Receivable"),rev=chartByName("Sales Revenue"),taxP=chartByName("Tax Payable");
+  const t=invoiceTotals(inv.items.length?inv.items:[{desc:inv.client,qty:1,rate:inv.amount}],inv.taxPercent,inv.discount);
+  const lines=[{accountId:ar.id,debit:t.total,credit:0},
+               {accountId:rev.id,debit:0,credit:t.taxable}];
+  if(t.tax>0)lines.push({accountId:taxP.id,debit:0,credit:t.tax});
+  return createJournal(inv.issueDate||today(),"Invoice — "+inv.client,lines,"invoice");
+}
+async function billJournal(bill){
+  await seedChartIfEmpty();
+  const ap=chartByName("Accounts Payable"),exp=categoryAccount(bill.cat||"Utilities","expense");
+  return createJournal(today(),"Bill — "+bill.name,
+    [{accountId:exp.id,debit:bill.amount,credit:0},{accountId:ap.id,debit:0,credit:bill.amount}],"bill");
+}
+let invItemCount=1,billItemCount=1;
+function itemRow(prefix,i){
+  return`<div class="row" style="margin-bottom:8px">
+  <input id="${prefix}Desc${i}" placeholder="Description" style="flex:1;min-width:200px">
+  <input id="${prefix}Qty${i}" type="number" placeholder="Qty" value="1" style="width:90px">
+  <input id="${prefix}Rate${i}" type="number" placeholder="Rate" style="width:140px"></div>`;
+}
+function readItems(prefix,count){
+  const items=[];
+  for(let i=0;i<count;i++){
+    const d=$(prefix+"Desc"+i);if(!d)continue;
+    const desc=d.value.trim(),qty=parseFloat($(prefix+"Qty"+i).value)||0,rate=parseFloat($(prefix+"Rate"+i).value)||0;
+    if(desc||rate)items.push({desc:desc||"Item",qty:qty||1,rate});
+  }
+  return items;
+}
+function addItemLine(prefix){
+  const isInv=prefix==="inv";
+  const saved={items:readItems(prefix,isInv?invItemCount:billItemCount)};
+  if(isInv){saved.client=$("invCustomer").value;saved.clientName=$("invClientName").value;saved.due=$("invDue").value;
+    saved.tax=$("invTax").value;saved.disc=$("invDiscount").value;invItemCount++}
+  else{saved.vendor=$("billVendor").value;saved.name=$("billName").value;saved.cat=$("billCat").value;
+    saved.amount=$("billAmount").value;saved.due=$("billDue").value;billItemCount++}
+  render();
+  saved.items.forEach((it,i)=>{$(prefix+"Desc"+i).value=it.desc;$(prefix+"Qty"+i).value=it.qty;$(prefix+"Rate"+i).value=it.rate});
+  if(isInv){$("invCustomer").value=saved.client;$("invClientName").value=saved.clientName;$("invDue").value=saved.due;$("invTax").value=saved.tax;$("invDiscount").value=saved.disc}
+  else{$("billVendor").value=saved.vendor;$("billName").value=saved.name;$("billCat").value=saved.cat;$("billAmount").value=saved.amount;$("billDue").value=saved.due}
+}
+function viewInvoices(){return`<h2 style="margin-bottom:16px">Invoices</h2>${phase2Notice()}
+  <div class="panel" style="margin-top:0"><h2>Create invoice</h2>
+  <div class="row" style="margin-bottom:12px">
+  <select id="invCustomer" style="flex:1;min-width:200px"><option value="">— Select customer (or type name below) —</option>
+  ${db.customers.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
+  <input id="invClientName" placeholder="Or new client name">
+  <label class="muted">Due <input id="invDue" type="date"></label>
+  <label class="muted">Tax % <input id="invTax" type="number" value="0" style="width:90px"></label>
+  <label class="muted">Discount <input id="invDiscount" type="number" value="0" style="width:120px"></label></div>
+  ${Array.from({length:invItemCount},(_,i)=>itemRow("inv",i)).join("")}
+  <div class="row"><button class="btn ghost" onclick="addItemLine('inv')">+ Add line item</button>
+  <button class="btn ghost" onclick="addInvoice('draft')">Save draft</button>
+  <button class="btn" onclick="addInvoice('sent')">Create &amp; send</button></div>
+  <p class="muted" style="margin-top:10px">Send posts journal Dr Accounts Receivable / Cr Sales Revenue (+ Cr Tax Payable). Draft posts nothing.</p></div>
+  <div class="panel"><table><tr><th>Client</th><th>Total</th><th>Paid</th><th>Balance</th><th>Due</th><th>Status</th><th>Actions</th></tr>
+  ${db.invoices.map(i=>{const st=invoiceStatus(i);return`<tr><td><b>${esc(i.client)}</b>
+  ${i.items&&i.items.length?`<br><small class="muted">${i.items.map(x=>esc(x.desc)+" ×"+x.qty).join(", ")}</small>`:""}</td>
+  <td><b>${fmt(i.amount)}</b></td><td>${fmt(i.amountPaid||0)}</td><td><b>${fmt(invoiceBalance(i))}</b></td><td>${i.due}</td>
+  <td><span class="badge ${st}">${st}</span></td><td><div class="row">
+  ${st==="draft"?`<button class="btn small" onclick="sendInvoice('${i.id}')">Send</button>`:""}
+  ${st!=="paid"&&st!=="draft"?`<button class="btn small" onclick="recordPayment('invoice','${i.id}')">Record payment</button>
   <button class="btn ghost small" onclick="remind('${i.id}')">Copy reminder</button>`:""}
+  <button class="btn ghost small" onclick="printInvoice('${i.id}')">Print / PDF</button>
   <button class="btn ghost small" onclick="editInvoice('${i.id}')">Edit</button>
-  <button class="btn ghost small" onclick="delInvoice('${i.id}')">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="5" class="muted">No invoices yet</td></tr>'}
-  </table></div>`}
-async function addInvoice(){const c=$("invClient").value.trim(),a=parseFloat($("invAmount").value);
-  if(!c||!a)return toast("Client and amount needed");
+  <button class="btn ghost small" onclick="delInvoice('${i.id}')">Delete</button></div></td></tr>`}).join("")
+  ||'<tr><td colspan="7" class="muted">No invoices yet</td></tr>'}
+  </table></div>
+  ${paymentsPanel("invoice")}`}
+function paymentsPanel(kind){
+  const list=db.payments.filter(p=>p.kind===kind);
+  if(!list.length)return"";
+  return`<div class="panel"><h2>${kind==="invoice"?"Invoice payments received":"Bill payments made"}</h2>
+  <table><tr><th>Date</th><th>${kind==="invoice"?"Client":"Bill"}</th><th>Method</th><th>Amount</th></tr>
+  ${list.map(p=>{const ref=kind==="invoice"?db.invoices.find(i=>i.id===p.invoiceId):db.bills.find(b=>b.id===p.billId);
+    return`<tr><td>${p.date}</td><td>${esc(ref?(kind==="invoice"?ref.client:ref.name):"(deleted)")}</td>
+    <td>${esc(p.method)}</td><td><b>${fmt(p.amount)}</b></td></tr>`}).join("")}</table></div>`;
+}
+async function addInvoice(mode){
+  if(phase2Guard())return;
+  const custId=$("invCustomer").value||null;
+  const cust=db.customers.find(c=>c.id===custId);
+  const client=cust?cust.name:$("invClientName").value.trim();
+  if(!client)return toast("Select a customer or type a client name");
   if(!$("invDue").value)return toast("Due date is required — pick a date");
-  try{await addRow("invoices",{id:uid(),client:c,amount:a,due:$("invDue").value,status:"pending"},"invoices",true)}
-  catch(e){return fail(e)}
-  render();toast("Invoice created")}
-async function payInvoice(id){const i=db.invoices.find(x=>x.id===id);const prev=i.status;
+  const items=readItems("inv",invItemCount);
+  if(!items.length)return toast("Add at least one line item");
+  const taxPercent=parseFloat($("invTax").value)||0,discount=parseFloat($("invDiscount").value)||0;
+  const t=invoiceTotals(items,taxPercent,discount);
+  if(t.total<=0)return toast("Invoice total must be greater than zero");
+  const inv={id:uid(),client,customerId:custId,amount:t.total,due:$("invDue").value,
+    status:mode,taxPercent,discount:t.discount,amountPaid:0,issueDate:today(),journalId:null,items};
   try{
-    if(cloud())await cloudUpdate("invoices",id,{status:"paid"});
-    i.status="paid";
-    await addTxWithJournal({id:uid(),date:today(),desc:"Invoice paid — "+i.client,cat:"Sales",type:"income",amount:i.amount,account:"Cash",accountId:null});
-  }catch(e){i.status=prev;if(cloud())cloudUpdate("invoices",id,{status:prev}).catch(()=>{});return fail(e)}
-  save();render();toast("Invoice paid, income added")}
-async function editInvoice(id){const i=db.invoices.find(x=>x.id===id);if(!i)return;
-  const client=prompt("Client name",i.client);if(client===null||!client.trim())return;
-  const amount=parseFloat(prompt("Amount",i.amount));if(!amount||amount<=0)return toast("Valid amount needed");
-  const due=prompt("Due date (YYYY-MM-DD)",i.due);if(!/^\d{4}-\d{2}-\d{2}$/.test(due||""))return toast("Valid due date needed");
-  const status=prompt("Status: pending, paid or overdue",i.status);
-  if(!["pending","paid","overdue"].includes(status))return toast("Invalid status");
-  try{if(cloud())await cloudUpdate("invoices",id,{client:client.trim(),amount,due_date:due,status});
-    Object.assign(i,{client:client.trim(),amount,due,status})}catch(e){return fail(e)}
-  save();render();toast("Invoice updated")}
+    const saved=await addRow("invoices",inv,"invoices",true);
+    Object.assign(saved,{items,taxPercent,discount:t.discount,amountPaid:0,customerId:custId,issueDate:today()});
+    saved.items=await saveItems("invoice_items","invoice_id",saved.id,items);
+    if(mode==="sent"){const je=await invoiceJournal(saved);saved.journalId=je.id;
+      if(cloud()&&PHASE2)await cloudUpdate("invoices",saved.id,{journal_entry_id:je.id,status:"sent"})}
+  }catch(e){return fail(e)}
+  invItemCount=1;save();render();
+  toast(mode==="sent"?"Invoice sent — receivable journal posted":"Draft invoice saved")}
+async function sendInvoice(id){
+  const i=db.invoices.find(x=>x.id===id);if(!i)return;
+  try{
+    const je=await invoiceJournal(i);i.journalId=je.id;i.status="sent";
+    if(cloud())await cloudUpdate("invoices",id,PHASE2?{status:"sent",journal_entry_id:je.id}:{status:"pending"});
+  }catch(e){return fail(e)}
+  save();render();toast("Invoice sent — receivable journal posted")}
+async function recordPayment(kind,id,fullAmount){
+  if(phase2Guard())return;
+  const isInv=kind==="invoice";
+  const ref=isInv?db.invoices.find(x=>x.id===id):db.bills.find(x=>x.id===id);
+  if(!ref)return;
+  const balance=isInv?invoiceBalance(ref):billBalance(ref);
+  if(balance<=0)return toast("Already fully paid");
+  let amount=fullAmount;
+  if(amount===undefined){
+    amount=parseFloat(prompt("Payment amount (balance "+fmt(balance)+")",balance));
+    if(!amount||amount<=0)return toast("Valid payment amount needed");
+  }
+  if(amount>balance+0.001)return toast("Payment cannot exceed balance "+fmt(balance),true);
+  const date=prompt("Payment date (YYYY-MM-DD)",today());
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date||""))return toast("Valid date needed");
+  const method=prompt("Method: Cash, Bank, Card or Transfer","Cash")||"Cash";
+  try{
+    await seedChartIfEmpty();
+    const cash=chartByName("Cash");
+    const other=chartByName(isInv?"Accounts Receivable":"Accounts Payable");
+    const lines=isInv?[{accountId:cash.id,debit:amount,credit:0},{accountId:other.id,debit:0,credit:amount}]
+                     :[{accountId:other.id,debit:amount,credit:0},{accountId:cash.id,debit:0,credit:amount}];
+    const je=await createJournal(date,(isInv?"Invoice payment — "+ref.client:"Bill payment — "+ref.name),lines,"payment");
+    const pay={id:uid(),kind,invoiceId:isInv?id:null,billId:isInv?null:id,amount,date,method,journalId:je.id};
+    if(cloud()&&PHASE2){
+      const{data,error}=await sb.from("payments").insert({owner_id:user.id,kind,
+        invoice_id:pay.invoiceId,bill_id:pay.billId,amount,paid_date:date,method,journal_entry_id:je.id}).select().single();
+      if(error)throw error;pay.id=data.id;
+    }
+    db.payments.unshift(pay);
+    ref.amountPaid=round2((+ref.amountPaid||0)+amount);
+    ref.status=isInv?invoiceStatus(ref):billStatus(ref);
+    if(cloud())await cloudUpdate(isInv?"invoices":"bills",id,
+      PHASE2?{amount_paid:ref.amountPaid,status:ref.status}:{status:ref.status==="paid"?"paid":"pending"});
+  }catch(e){return fail(e)}
+  save();render();toast("Payment recorded — journal posted, balance updated")}
+async function payInvoice(id){return recordPayment("invoice",id,invoiceBalance(db.invoices.find(x=>x.id===id)))}
+async function editInvoice(id){
+  const i=db.invoices.find(x=>x.id===id);if(!i)return;
+  const due=prompt("Due date (YYYY-MM-DD)",i.due);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(due||""))return toast("Valid due date needed");
+  const taxPercent=parseFloat(prompt("Tax %",i.taxPercent||0));
+  if(isNaN(taxPercent)||taxPercent<0)return toast("Valid tax % needed");
+  const discount=parseFloat(prompt("Discount amount",i.discount||0));
+  if(isNaN(discount)||discount<0)return toast("Valid discount needed");
+  let items=i.items&&i.items.length?i.items:null;
+  if(!items){
+    const amount=parseFloat(prompt("Amount",i.amount));
+    if(!amount||amount<=0)return toast("Valid amount needed");
+    items=[{desc:"Services",qty:1,rate:amount}];
+  }
+  const t=invoiceTotals(items,taxPercent,discount);
+  if(t.total<(+i.amountPaid||0))return toast("New total is less than amount already paid",true);
+  const wasDraft=i.status==="draft";
+  try{
+    if(i.journalId){await deleteJournal(i.journalId);i.journalId=null}
+    Object.assign(i,{due,taxPercent,discount:t.discount,amount:t.total,items});
+    i.items=await saveItems("invoice_items","invoice_id",id,items);
+    if(!wasDraft){const je=await invoiceJournal(i);i.journalId=je.id}
+    i.status=invoiceStatus(i);
+    if(cloud())await cloudUpdate("invoices",id,MAP.invoices.from(i));
+  }catch(e){return fail(e)}
+  save();render();toast("Invoice updated"+(wasDraft?"":" — journal reposted"))}
 async function delInvoice(id){
-  if(!confirm("Delete this invoice?"))return;
-  try{if(cloud())await cloudDelete("invoices",id)}catch(e){return fail(e)}
-  db.invoices=db.invoices.filter(i=>i.id!==id);save();render();toast("Invoice deleted")}
-function remind(id){const i=db.invoices.find(x=>x.id===id);
-  const msg=`Assalam-o-Alaikum ${i.client}, friendly reminder: invoice of ${fmt(i.amount)} was due on ${i.due}. Please let us know when payment is sent. Thank you!`;
-  navigator.clipboard&&navigator.clipboard.writeText(msg);toast("Reminder draft copied")}
-function viewBills(){return`<h2 style="margin-bottom:16px">Bills & Expenses</h2>
-  <div class="panel" style="margin-top:0"><h2>Add bill</h2><div class="row">
-  <input id="billName" placeholder="Bill name"><input id="billAmount" type="number" placeholder="Amount">
-  <input id="billDue" type="date"><button class="btn" onclick="addBill()">Add bill</button></div></div>
-  <div class="panel"><table><tr><th>Bill</th><th>Amount</th><th>Due</th><th>Status</th><th></th></tr>
-  ${db.bills.map(b=>`<tr><td>${esc(b.name)}</td><td><b>${fmt(b.amount)}</b></td><td>${b.due}</td>
-  <td><span class="badge ${b.status}">${b.status}</span></td>
-  <td><div class="row">${b.status!=="paid"?`<button class="btn small" onclick="payBill('${b.id}')">Mark paid</button>`:""}
-  <button class="btn ghost small" onclick="editBill('${b.id}')">Edit</button>
-  <button class="btn ghost small" onclick="delBill('${b.id}')">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="5" class="muted">No bills yet</td></tr>'}
-  </table></div>`}
-async function addBill(){const n=$("billName").value.trim(),a=parseFloat($("billAmount").value);
-  if(!n||!a)return toast("Name and amount needed");
-  if(!$("billDue").value)return toast("Due date is required — pick a date");
-  const due=$("billDue").value;
-  try{await addRow("bills",{id:uid(),name:n,amount:a,due,status:due<today()?"overdue":"pending"},"bills",true)}
-  catch(e){return fail(e)}
-  render();toast("Bill added")}
-async function payBill(id){const b=db.bills.find(x=>x.id===id);const prev=b.status;
+  if(!confirm("Delete this invoice, its payments and journals?"))return;
+  const i=db.invoices.find(x=>x.id===id);
   try{
-    if(cloud())await cloudUpdate("bills",id,{status:"paid"});
-    b.status="paid";
-    await addTxWithJournal({id:uid(),date:today(),desc:"Bill paid — "+b.name,cat:"Utilities",type:"expense",amount:b.amount,account:"Cash",accountId:null});
-  }catch(e){b.status=prev;if(cloud())cloudUpdate("bills",id,{status:prev}).catch(()=>{});return fail(e)}
-  save();render();toast("Bill paid, expense added")}
-async function editBill(id){const b=db.bills.find(x=>x.id===id);if(!b)return;
+    for(const p of db.payments.filter(p=>p.invoiceId===id)){
+      if(p.journalId)await deleteJournal(p.journalId);
+      if(cloud()&&PHASE2)await cloudDelete("payments",p.id);
+    }
+    if(i&&i.journalId)await deleteJournal(i.journalId);
+    if(cloud())await cloudDelete("invoices",id); /* items cascade in DB */
+  }catch(e){return fail(e)}
+  db.payments=db.payments.filter(p=>p.invoiceId!==id);
+  db.invoices=db.invoices.filter(x=>x.id!==id);save();render();toast("Invoice deleted")}
+function remind(id){const i=db.invoices.find(x=>x.id===id);
+  const msg=`Assalam-o-Alaikum ${i.client}, friendly reminder: invoice balance of ${fmt(invoiceBalance(i))} (total ${fmt(i.amount)}) was due on ${i.due}. Please let us know when payment is sent. Thank you!`;
+  navigator.clipboard&&navigator.clipboard.writeText(msg);toast("Reminder draft copied")}
+function printInvoice(id){
+  const i=db.invoices.find(x=>x.id===id);if(!i)return;
+  const cust=db.customers.find(c=>c.id===i.customerId);
+  const items=i.items&&i.items.length?i.items:[{desc:"Services",qty:1,rate:i.amount}];
+  const t=invoiceTotals(items,i.taxPercent,i.discount);
+  $("printArea").innerHTML=`<h1 style="font-size:32px;margin-bottom:4px">INVOICE</h1>
+  <p style="color:#555;margin-bottom:24px">Issued ${i.issueDate||""} · Due ${i.due} · Status ${invoiceStatus(i)}</p>
+  <h3>Bill to</h3><p style="margin-bottom:24px"><b>${esc(i.client)}</b>
+  ${cust&&cust.email?"<br>"+esc(cust.email):""}${cust&&cust.phone?"<br>"+esc(cust.phone):""}
+  ${cust&&cust.address?"<br>"+esc(cust.address):""}</p>
+  <table><tr><th>Description</th><th>Qty</th><th>Rate</th><th style="text-align:right">Amount</th></tr>
+  ${items.map(x=>`<tr><td>${esc(x.desc)}</td><td>${x.qty}</td><td>${fmt(x.rate)}</td>
+  <td style="text-align:right">${fmt(x.qty*x.rate)}</td></tr>`).join("")}</table>
+  <table style="width:320px;margin-left:auto;margin-top:16px">
+  <tr><td>Subtotal</td><td style="text-align:right">${fmt(t.subtotal)}</td></tr>
+  ${t.discount?`<tr><td>Discount</td><td style="text-align:right">−${fmt(t.discount)}</td></tr>`:""}
+  ${t.tax?`<tr><td>Tax (${i.taxPercent||0}%)</td><td style="text-align:right">${fmt(t.tax)}</td></tr>`:""}
+  <tr><td><b>Total</b></td><td style="text-align:right"><b>${fmt(t.total)}</b></td></tr>
+  <tr><td>Paid</td><td style="text-align:right">${fmt(i.amountPaid||0)}</td></tr>
+  <tr><td><b>Balance due</b></td><td style="text-align:right"><b>${fmt(invoiceBalance(i))}</b></td></tr></table>
+  <p style="margin-top:32px;color:#555">Thank you for your business.</p>`;
+  window.print();
+}
+function viewBills(){return`<h2 style="margin-bottom:16px">Bills & Expenses</h2>${phase2Notice()}
+  <div class="panel" style="margin-top:0"><h2>Add bill</h2>
+  <div class="row" style="margin-bottom:12px">
+  <select id="billVendor" style="flex:1;min-width:200px"><option value="">— Select vendor (optional) —</option>
+  ${db.vendors.map(v=>`<option value="${v.id}">${esc(v.name)}</option>`).join("")}</select>
+  <input id="billName" placeholder="Bill name">
+  <input id="billCat" placeholder="Category" value="Utilities" style="width:150px">
+  <input id="billAmount" type="number" placeholder="Amount (if no line items)" style="width:210px">
+  <label class="muted">Due <input id="billDue" type="date"></label></div>
+  <p class="muted" style="margin-bottom:8px">Line items optional — if filled, total comes from items:</p>
+  ${Array.from({length:billItemCount},(_,i)=>itemRow("bill",i)).join("")}
+  <div class="row"><button class="btn ghost" onclick="addItemLine('bill')">+ Add line item</button>
+  <button class="btn" onclick="addBill()">Add bill</button></div>
+  <p class="muted" style="margin-top:10px">Creating a bill posts Dr Expense / Cr Accounts Payable. Payment posts Dr AP / Cr Cash.</p></div>
+  <div class="panel"><table><tr><th>Bill</th><th>Vendor</th><th>Total</th><th>Paid</th><th>Balance</th><th>Due</th><th>Status</th><th></th></tr>
+  ${db.bills.map(b=>{const st=billStatus(b);const vend=db.vendors.find(v=>v.id===b.vendorId);
+  return`<tr><td><b>${esc(b.name)}</b>${b.items&&b.items.length?`<br><small class="muted">${b.items.map(x=>esc(x.desc)+" ×"+x.qty).join(", ")}</small>`:""}</td>
+  <td>${esc(vend?vend.name:"—")}</td><td><b>${fmt(b.amount)}</b></td><td>${fmt(b.amountPaid||0)}</td>
+  <td><b>${fmt(billBalance(b))}</b></td><td>${b.due}</td><td><span class="badge ${st}">${st}</span></td>
+  <td><div class="row">${st!=="paid"?`<button class="btn small" onclick="recordPayment('bill','${b.id}')">Record payment</button>`:""}
+  <button class="btn ghost small" onclick="editBill('${b.id}')">Edit</button>
+  <button class="btn ghost small" onclick="delBill('${b.id}')">Delete</button></div></td></tr>`}).join("")
+  ||'<tr><td colspan="8" class="muted">No bills yet</td></tr>'}
+  </table></div>
+  ${paymentsPanel("bill")}`}
+async function addBill(){
+  if(phase2Guard())return;
+  const vendorId=$("billVendor").value||null;
+  const vend=db.vendors.find(v=>v.id===vendorId);
+  const name=$("billName").value.trim()||(vend?vend.name+" bill":"");
+  if(!name)return toast("Bill name needed");
+  if(!$("billDue").value)return toast("Due date is required — pick a date");
+  const items=readItems("bill",billItemCount);
+  const amount=items.length?invoiceTotals(items,0,0).total:parseFloat($("billAmount").value);
+  if(!amount||amount<=0)return toast("Amount or line items needed");
+  const bill={id:uid(),name,vendorId,amount,due:$("billDue").value,status:"pending",
+    amountPaid:0,cat:$("billCat").value.trim()||"Utilities",journalId:null,items};
+  bill.status=billStatus(bill);
+  try{
+    const saved=await addRow("bills",bill,"bills",true);
+    Object.assign(saved,{items,amountPaid:0,vendorId,cat:bill.cat});
+    saved.items=await saveItems("bill_items","bill_id",saved.id,items);
+    const je=await billJournal(saved);saved.journalId=je.id;
+    if(cloud()&&PHASE2)await cloudUpdate("bills",saved.id,{journal_entry_id:je.id});
+  }catch(e){return fail(e)}
+  billItemCount=1;save();render();toast("Bill added — payable journal posted")}
+async function payBill(id){return recordPayment("bill",id,billBalance(db.bills.find(x=>x.id===id)))}
+async function editBill(id){
+  const b=db.bills.find(x=>x.id===id);if(!b)return;
   const name=prompt("Bill name",b.name);if(name===null||!name.trim())return;
-  const amount=parseFloat(prompt("Amount",b.amount));if(!amount||amount<=0)return toast("Valid amount needed");
-  const due=prompt("Due date (YYYY-MM-DD)",b.due);if(!/^\d{4}-\d{2}-\d{2}$/.test(due||""))return toast("Valid due date needed");
-  const status=prompt("Status: pending, paid or overdue",b.status);
-  if(!["pending","paid","overdue"].includes(status))return toast("Invalid status");
-  try{if(cloud())await cloudUpdate("bills",id,{name:name.trim(),amount,due_date:due,status});
-    Object.assign(b,{name:name.trim(),amount,due,status})}catch(e){return fail(e)}
-  save();render();toast("Bill updated")}
+  const cat=prompt("Category",b.cat||"Utilities");if(cat===null)return;
+  const due=prompt("Due date (YYYY-MM-DD)",b.due);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(due||""))return toast("Valid due date needed");
+  let items=b.items&&b.items.length?b.items:[];
+  let amount=b.amount;
+  if(!items.length){
+    amount=parseFloat(prompt("Amount",b.amount));
+    if(!amount||amount<=0)return toast("Valid amount needed");
+  }
+  if(amount<(+b.amountPaid||0))return toast("Amount is less than already paid",true);
+  try{
+    if(b.journalId){await deleteJournal(b.journalId);b.journalId=null}
+    Object.assign(b,{name:name.trim(),cat:cat.trim()||"Utilities",due,amount});
+    const je=await billJournal(b);b.journalId=je.id;
+    b.status=billStatus(b);
+    if(cloud())await cloudUpdate("bills",id,MAP.bills.from(b));
+  }catch(e){return fail(e)}
+  save();render();toast("Bill updated — journal reposted")}
 async function delBill(id){
-  if(!confirm("Delete this bill?"))return;
-  try{if(cloud())await cloudDelete("bills",id)}catch(e){return fail(e)}
-  db.bills=db.bills.filter(b=>b.id!==id);save();render();toast("Bill deleted")}
+  if(!confirm("Delete this bill, its payments and journals?"))return;
+  const b=db.bills.find(x=>x.id===id);
+  try{
+    for(const p of db.payments.filter(p=>p.billId===id)){
+      if(p.journalId)await deleteJournal(p.journalId);
+      if(cloud()&&PHASE2)await cloudDelete("payments",p.id);
+    }
+    if(b&&b.journalId)await deleteJournal(b.journalId);
+    if(cloud())await cloudDelete("bills",id);
+  }catch(e){return fail(e)}
+  db.payments=db.payments.filter(p=>p.billId!==id);
+  db.bills=db.bills.filter(x=>x.id!==id);save();render();toast("Bill deleted")}
+/* ----- Recurring ----- */
+function viewRecurring(){
+  const due=db.recurring.filter(r=>r.active&&r.nextDate<=today());
+  return`<h2 style="margin-bottom:16px">Recurring Transactions</h2>${phase2Notice()}
+  ${due.length?`<div class="banner"><b>${due.length} recurring transaction(s) due.</b> Press Post due to create them with journals.</div>`:""}
+  <div class="panel" style="margin-top:0"><h2>Add recurring template</h2><div class="row">
+  <input id="recName" placeholder="Name e.g. Office rent" style="flex:1;min-width:200px">
+  <select id="recType"><option value="expense">Expense</option><option value="income">Income</option></select>
+  <input id="recCat" placeholder="Category" style="width:150px">
+  <input id="recAmount" type="number" placeholder="Amount" style="width:140px">
+  <select id="recFreq"><option value="monthly">Monthly</option><option value="weekly">Weekly</option></select>
+  <label class="muted">Next date <input id="recNext" type="date" value="${today()}"></label>
+  <button class="btn" onclick="addRecurring()">Add template</button></div></div>
+  <div class="panel"><div class="row" style="justify-content:space-between;margin-bottom:12px">
+  <h2 style="margin:0">Templates</h2>
+  <button class="btn" onclick="postDueRecurring()" ${due.length?"":"disabled style=opacity:.5"}>Post due (${due.length})</button></div>
+  <table><tr><th>Name</th><th>Type</th><th>Category</th><th>Amount</th><th>Frequency</th><th>Next date</th><th>Active</th><th></th></tr>
+  ${db.recurring.map(r=>`<tr><td><b>${esc(r.name)}</b></td><td>${r.type}</td><td>${esc(r.cat)}</td>
+  <td><b>${fmt(r.amount)}</b></td><td>${r.frequency}</td>
+  <td class="${r.active&&r.nextDate<=today()?"down":""}">${r.nextDate}${r.active&&r.nextDate<=today()?" (due)":""}</td>
+  <td><span class="badge ${r.active?"paid":"draft"}">${r.active?"active":"paused"}</span></td>
+  <td><div class="row"><button class="btn ghost small" onclick="toggleRecurring('${r.id}')">${r.active?"Pause":"Resume"}</button>
+  <button class="btn ghost small" onclick="editRecurring('${r.id}')">Edit</button>
+  <button class="btn ghost small" onclick="delRecurring('${r.id}')">Delete</button></div></td></tr>`).join("")
+  ||'<tr><td colspan="8" class="muted">No recurring templates yet</td></tr>'}</table>
+  <p class="muted" style="margin-top:10px">Nothing posts silently — due items only post when you press Post due. Each posting creates a transaction + balanced journal and advances the next date.</p></div>`;
+}
+async function addRecurring(){
+  if(phase2Guard())return;
+  const name=$("recName").value.trim(),amount=parseFloat($("recAmount").value);
+  if(!name||!amount)return toast("Name and amount needed");
+  if(!$("recNext").value)return toast("Next date is required");
+  const obj={id:uid(),name,type:$("recType").value,cat:$("recCat").value.trim()||"General",
+    amount,frequency:$("recFreq").value,nextDate:$("recNext").value,active:true};
+  try{
+    if(cloud()&&PHASE2){const{data,error}=await sb.from("recurring_templates").insert({
+      owner_id:user.id,name:obj.name,tx_type:obj.type,category:obj.cat,amount,
+      frequency:obj.frequency,next_date:obj.nextDate,active:true}).select().single();
+      if(error)throw error;obj.id=data.id}
+    db.recurring.push(obj);
+  }catch(e){return fail(e)}
+  save();render();toast("Recurring template added")}
+async function toggleRecurring(id){
+  const r=db.recurring.find(x=>x.id===id);if(!r)return;
+  try{if(cloud()&&PHASE2)await cloudUpdate("recurring_templates",id,{active:!r.active});
+    r.active=!r.active}catch(e){return fail(e)}
+  save();render();toast(r.active?"Template resumed":"Template paused")}
+async function editRecurring(id){
+  const r=db.recurring.find(x=>x.id===id);if(!r)return;
+  const name=prompt("Name",r.name);if(name===null||!name.trim())return;
+  const amount=parseFloat(prompt("Amount",r.amount));if(!amount||amount<=0)return toast("Valid amount needed");
+  const cat=prompt("Category",r.cat);if(cat===null)return;
+  const frequency=prompt("Frequency: monthly or weekly",r.frequency);
+  if(!["monthly","weekly"].includes(frequency))return toast("Frequency must be monthly or weekly");
+  const nextDate=prompt("Next date (YYYY-MM-DD)",r.nextDate);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(nextDate||""))return toast("Valid date needed");
+  try{if(cloud()&&PHASE2)await cloudUpdate("recurring_templates",id,
+      {name:name.trim(),amount,category:cat.trim()||"General",frequency,next_date:nextDate});
+    Object.assign(r,{name:name.trim(),amount,cat:cat.trim()||"General",frequency,nextDate})}
+  catch(e){return fail(e)}
+  save();render();toast("Template updated")}
+async function delRecurring(id){
+  if(!confirm("Delete this recurring template? Posted transactions stay."))return;
+  try{if(cloud()&&PHASE2)await cloudDelete("recurring_templates",id)}catch(e){return fail(e)}
+  db.recurring=db.recurring.filter(r=>r.id!==id);save();render();toast("Template deleted")}
+async function postDueRecurring(){
+  const due=db.recurring.filter(r=>r.active&&r.nextDate<=today());
+  if(!due.length)return toast("Nothing due");
+  let posted=0;
+  try{
+    for(const r of due){
+      let guard=0;
+      while(r.nextDate<=today()&&guard<24){
+        await addTxWithJournal({id:uid(),date:r.nextDate,desc:r.name,cat:r.cat,type:r.type,
+          amount:r.amount,account:"Cash",accountId:null});
+        r.nextDate=advanceDate(r.nextDate,r.frequency);posted++;guard++;
+      }
+      if(cloud()&&PHASE2)await cloudUpdate("recurring_templates",r.id,{next_date:r.nextDate});
+    }
+  }catch(e){save();render();return fail(e)}
+  save();render();toast(posted+" recurring transaction(s) posted with journals")}
+/* ----- Bank reconciliation ----- */
+let reconResult=null,reconTextSaved="";
+function viewReconcile(){
+  const r=reconResult;
+  return`<h2 style="margin-bottom:16px">Bank Reconciliation</h2>${phase2Notice()}
+  <div class="panel" style="margin-top:0"><h2>Import bank statement CSV</h2>
+  <p class="muted" style="margin-bottom:12px">Columns: date, description, amount (credit positive, debit negative) — or separate debit/credit columns. Dates YYYY-MM-DD or DD/MM/YYYY. Matching: same amount, same income/expense direction, date within 3 days.</p>
+  <div class="row"><input type="file" id="reconFile" accept=".csv,text/csv" onchange="readReconFile(this)">
+  <button class="btn" onclick="runReconcile()">Match statement</button></div>
+  <textarea id="reconText" rows="6" style="width:100%;margin-top:12px;background:#07130f;border:1px solid #24513c;color:#e8f5ee;border-radius:10px;padding:12px"
+  placeholder="date,description,amount&#10;2026-12-28,Client payment,150000&#10;2026-12-29,Electricity,-8000">${esc(reconTextSaved)}</textarea></div>
+  ${r?`<div class="panel"><div class="row" style="justify-content:space-between;margin-bottom:12px">
+  <h2 style="margin:0">Matched (${r.matched.length})</h2>
+  ${r.matched.length?'<button class="btn" onclick="applyReconcile()">Mark matched as reconciled</button>':""}</div>
+  <table><tr><th>Statement</th><th>Transaction</th><th>Amount</th><th>Date diff</th></tr>
+  ${r.matched.map(m=>`<tr><td>${m.line.date} — ${esc(m.line.desc)}</td>
+  <td>${m.tx.date} — ${esc(m.tx.desc)}</td><td><b>${fmt(Math.abs(m.line.amount))}</b></td>
+  <td>${m.diffDays} day(s)</td></tr>`).join("")||'<tr><td colspan="4" class="muted">No matches found</td></tr>'}</table></div>
+  <div class="two"><div class="panel"><h2>Unmatched statement lines (${r.unmatched.length})</h2>
+  ${r.unmatched.map(l=>`<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid #173528">
+  <span>${l.date} — ${esc(l.desc)}</span><b class="${l.amount>=0?"up":"down"}">${fmt(l.amount)}</b></div>`).join("")
+  ||'<p class="muted">All statement lines matched</p>'}</div>
+  <div class="panel"><h2>Unreconciled transactions (${r.unmatchedTx.length})</h2>
+  ${r.unmatchedTx.slice(0,20).map(t=>`<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid #173528">
+  <span>${t.date} — ${esc(t.desc)}</span><b class="${t.type==="income"?"up":"down"}">${t.type==="income"?"+":"−"}${fmt(t.amount)}</b></div>`).join("")
+  ||'<p class="muted">All transactions reconciled</p>'}</div></div>`:""}`;
+}
+function readReconFile(input){
+  const f=input.files&&input.files[0];if(!f)return;
+  const reader=new FileReader();
+  reader.onload=()=>{$("reconText").value=String(reader.result||"");runReconcile()};
+  reader.readAsText(f);
+}
+function runReconcile(){
+  const lines=parseStatementCSV($("reconText").value);
+  if(!lines.length)return toast("No statement lines parsed — check CSV format",true);
+  reconTextSaved=$("reconText").value;
+  reconResult=matchStatement(lines,db.transactions);
+  render();
+  toast(reconResult.matched.length+" matched, "+reconResult.unmatched.length+" unmatched");
+}
+async function applyReconcile(){
+  if(phase2Guard())return;
+  if(!reconResult||!reconResult.matched.length)return;
+  try{
+    for(const m of reconResult.matched){
+      if(cloud()&&PHASE2)await cloudUpdate("transactions",m.tx.id,{reconciled:true});
+      m.tx.reconciled=true;
+    }
+  }catch(e){return fail(e)}
+  reconResult=null;save();render();toast("Matched transactions marked reconciled")}
+/* ----- Aged receivables / payables ----- */
+function agedReport(){
+  const buckets=[["current","Current (not due)"],["d1_30","1–30 days"],["d31_60","31–60 days"],
+                 ["d61_90","61–90 days"],["d90plus","90+ days"]];
+  const calc=(list,balanceFn,skipFn)=>{
+    const m={current:0,d1_30:0,d31_60:0,d61_90:0,d90plus:0};
+    list.forEach(x=>{if(skipFn(x))return;const bal=balanceFn(x);if(bal>0)m[agedBucket(x.due,today())]+=bal});
+    return m;
+  };
+  const rec=calc(db.invoices,invoiceBalance,i=>invoiceStatus(i)==="draft");
+  const pay=calc(db.bills,billBalance,()=>false);
+  const table=(title,m)=>`<div class="panel"><h2>${title}</h2><table>
+    ${buckets.map(([k,label])=>`<tr><td>${label}</td>
+    <td style="text-align:right" class="${k!=="current"&&m[k]>0?"down":""}"><b>${fmt(round2(m[k]))}</b></td></tr>`).join("")}
+    <tr><td><b>Total outstanding</b></td><td style="text-align:right"><b>${fmt(round2(sum(Object.values(m),v=>v)))}</b></td></tr>
+    </table></div>`;
+  return`<div class="two">${table("Aged Receivables (invoices)",rec)}${table("Aged Payables (bills)",pay)}</div>`;
+}
+
 function viewBudgets(){
   const spent=c=>sum(db.transactions.filter(t=>t.type==="expense"&&t.cat===c),t=>t.amount);
   return`<h2 style="margin-bottom:16px">Budgets</h2>
@@ -839,7 +1435,7 @@ function viewReports(){
     byMonth[k]=byMonth[k]||{inc:0,exp:0};byMonth[k][t.type==="income"?"inc":"exp"]+=t.amount});
   const byCat={};db.transactions.filter(t=>t.type==="expense").forEach(t=>byCat[t.cat]=(byCat[t.cat]||0)+t.amount);
   const top=Object.entries(byCat).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  return`<h2 style="margin-bottom:16px">Reports</h2>${accountingReports()}
+  return`<h2 style="margin-bottom:16px">Reports</h2>${accountingReports()}${agedReport()}
   <div class="panel" style="margin-top:0"><div class="row" style="justify-content:space-between">
   <h2 style="margin:0">Monthly summary</h2><button class="btn" onclick="exportCSV()">Export CSV</button></div>
   <table style="margin-top:12px"><tr><th>Month</th><th>Income</th><th>Expenses</th><th>Profit</th></tr>
@@ -921,16 +1517,17 @@ async function deleteAllEntries(){
   if(cloud()){
     if(!confirm("Delete ALL your finance entries from the database?"))return;
     try{
-      for(const t of ["journal_lines","journal_entries",...Object.keys(MAP)]){
+      for(const t of [...(PHASE2?["payments","invoice_items","bill_items","recurring_templates"]:[]),"journal_lines","journal_entries",...Object.keys(MAP)]){
         const{error}=await sb.from(t).delete().eq("owner_id",user.id);if(error)throw error}}
     catch(e){return fail(e)}
-    db={...emptyDb(),currency:db.currency,chartAccounts:db.chartAccounts};render();toast("All entries deleted");return}
-  db={...emptyDb(),currency:db.currency,chartAccounts:db.chartAccounts};
+    db={...emptyDb(),currency:db.currency,chartAccounts:db.chartAccounts,customers:db.customers,vendors:db.vendors};render();toast("All entries deleted (chart + customers/vendors kept)");return}
+  db={...emptyDb(),currency:db.currency,chartAccounts:db.chartAccounts,customers:db.customers,vendors:db.vendors};
   save();render();toast("Cleared — add your own entries")}
 $("globalSearch").addEventListener("input",e=>{const q=e.target.value.trim();
   if(q){view="transactions";render();$("txSearch").value=q;filterTx()}});
-$("bell").onclick=()=>toast(db.bills.filter(b=>b.status!=="paid").length+" unpaid bills · "+
-  db.invoices.filter(i=>i.status==="overdue").length+" overdue invoices");
+$("bell").onclick=()=>toast(db.bills.filter(b=>billStatus(b)!=="paid").length+" unpaid bills · "+
+  db.invoices.filter(i=>invoiceStatus(i)==="overdue").length+" overdue invoices · "+
+  (db.recurring||[]).filter(r=>r.active&&r.nextDate<=today()).length+" recurring due");
 save();render();
 if(sb){
   /* Defer out of the callback: awaiting Supabase calls inside onAuthStateChange can deadlock session restore */
