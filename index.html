@@ -72,7 +72,7 @@ footer{margin-top:34px;color:#7fa892;font-size:13px;text-align:center}
 <span class="muted" id="topCurrency"></span>
 <div class="bell" id="bell" title="Notifications">🔔<b id="bellBadge">0</b></div>
 <div class="avatar" id="userAvatar">A</div><div><b style="font-size:14px" id="userName">Admin</b><p class="sub" style="font-size:12px" id="userRole">Administrator</p></div>
-<button class="btn ghost small" id="installBtn" style="display:none" onclick="installApp()">📲 Install App</button>
+<button class="btn ghost small" id="installBtn" onclick="installApp()">📲 Install App</button>
 <button class="btn ghost small" id="authBtn" onclick="authClick()">Login</button>
 </div>
 <div class="wrap">
@@ -670,6 +670,7 @@ function applyRoleGating(){
   if(canWrite()&&canDelete())return;
   document.querySelectorAll("#view button").forEach(b=>{
     const oc=b.getAttribute("onclick")||"";
+    if(b.id==="runPayrollBtn"){if(canWrite())b.style.display="";return}
     if(!canWrite()&&isMutationOnclick(oc))b.style.display="none";
     else if(!canDelete()&&isDeleteOnclick(oc))b.style.display="none";
   });
@@ -1823,17 +1824,18 @@ function empNet(e){return round2(empGross(e)-(+e.deductions||0))}
 function viewPayroll(){
   const totalNet=sum(db.employees,e=>empNet(e));
   const month=today().slice(0,7);
-  return`<h2 style="margin-bottom:16px">Payroll</h2>${phase4Notice()}
+  const runPanel=`<div class="panel" style="margin-top:0;border:2px solid #2ee59d88;background:linear-gradient(135deg,#0d2b1e,#10241b)">
+  <h2 style="font-size:22px">▶ Run Payroll</h2><div class="row">
+  <label class="muted">Month <input id="payMonth" type="month" value="${month}" style="font-size:16px;padding:10px"></label>
+  <button class="btn" id="runPayrollBtn" style="font-size:17px;padding:13px 26px" onclick="runPayroll()" ${canWrite()?"":"disabled title='Viewer role is read-only'"}>▶ Run payroll for month</button>
+  <span class="muted">${canWrite()?"Creates payslips + one salary journal (Dr Salaries gross / Cr Cash net / Cr Payroll Deductions Payable). Same month cannot run twice.":"Viewer role is read-only — payroll run needs admin/accountant."}</span></div>
+  ${(db.payrollRuns||[]).length?`<table style="margin-top:12px"><tr><th>Month</th><th>Gross</th><th>Deductions</th><th>Net paid</th></tr>
+  ${db.payrollRuns.map(r=>`<tr><td><b>${r.month}</b></td><td>${fmt(r.totalGross)}</td><td>${fmt(r.totalDeductions)}</td><td><b>${fmt(r.totalNet)}</b></td></tr>`).join("")}</table>`:""}</div>`;
+  return`<h2 style="margin-bottom:16px">Payroll</h2>${phase4Notice()}${runPanel}
   <div class="grid">${kpi("👥","Employees",db.employees.length)}
-  ${kpi("💸","Monthly net total",fmt(totalNet),"gold","basic + allowances − deductions")}
+  ${kpi("💸","Monthly net total",fmt(totalNet),"gold","basic + allowances \u2212 deductions")}
   ${kpi("✅","Paid",fmt(sum(db.employees.filter(e=>e.paid),e=>empNet(e))),"up")}
   ${kpi("⏳","Still to pay",fmt(sum(db.employees.filter(e=>!e.paid),e=>empNet(e))),"down")}</div>
-  <div class="panel"><h2>Payroll run</h2><div class="row">
-  <label class="muted">Month <input id="payMonth" type="month" value="${month}"></label>
-  <button class="btn" onclick="runPayroll()">Run payroll for month</button>
-  <span class="muted">Creates payslips + one salary journal (Dr Salaries gross / Cr Cash net / Cr Payroll Deductions Payable). Same month cannot run twice.</span></div>
-  ${(db.payrollRuns||[]).length?`<table style="margin-top:12px"><tr><th>Month</th><th>Gross</th><th>Deductions</th><th>Net paid</th></tr>
-  ${db.payrollRuns.map(r=>`<tr><td><b>${r.month}</b></td><td>${fmt(r.totalGross)}</td><td>${fmt(r.totalDeductions)}</td><td><b>${fmt(r.totalNet)}</b></td></tr>`).join("")}</table>`:""}</div>
   <div class="panel"><h2>Add employee</h2><div class="row">
   <input id="empName" placeholder="Name"><input id="empRole" placeholder="Role / title">
   <input id="empSalary" type="number" placeholder="Basic salary">
@@ -2436,7 +2438,7 @@ function toggleNotifications(){
     :'<p class="muted">Sab theek hai — no overdue invoices/bills, low stock, recurring due or budget alerts.</p>');
   panel.classList.add("open");
 }
-/* ----- Phase 5: Email invoice (mailto draft — no server email service) ----- */
+/* ----- Email invoice: server send via /api/send-invoice (Resend), mailto fallback ----- */
 function invoiceText(i){
   const items=i.items&&i.items.length?i.items:[{desc:"Services",qty:1,rate:i.amount}];
   const t=invoiceTotals(items,i.taxPercent,i.discount);
@@ -2453,14 +2455,28 @@ function invoiceText(i){
     "Balance of "+fmtCur(invoiceBalance(i),i.currency)+" is due by "+i.due+
     ". Please let us know when payment is sent. Thank you!"].join("\n");
 }
-function emailInvoice(id){
+async function emailInvoice(id){
   const i=db.invoices.find(x=>x.id===id);if(!i)return;
   const cust=db.customers.find(c=>c.id===i.customerId);
-  const to=cust&&cust.email?cust.email:"";
+  let to=cust&&cust.email?cust.email:"";
+  if(!to)to=(prompt("Customer email address:","")||"").trim();
+  if(!to)return toast("Email address needed to send invoice",true);
   const subject="Invoice — "+i.client+" — balance "+fmtCur(invoiceBalance(i),i.currency)+" due "+i.due;
+  const body=invoiceText(i);
+  toast("Sending invoice email...");
+  try{
+    const r=await fetch("/api/send-invoice",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({to,subject,text:body,client:i.client,balance:invoiceBalance(i),currency:i.currency||db.currency,due:i.due})});
+    const data=await r.json().catch(()=>({}));
+    if(r.ok&&data.ok){toast("Invoice email sent to "+to);logAudit("create","invoice_email","Invoice emailed to "+to,i.id);return}
+    if(data&&data.code==="not_configured"){
+      toast("Server email not configured yet (RESEND_API_KEY) — opening mail draft instead",true);
+    }else{
+      toast("Server email failed: "+((data&&data.error)||r.status)+" — opening mail draft instead",true);
+    }
+  }catch(e){toast("Server email unavailable — opening mail draft instead",true)}
   window.location.href="mailto:"+encodeURIComponent(to)+
-    "?subject="+encodeURIComponent(subject)+"&body="+encodeURIComponent(invoiceText(i));
-  toast("Mail app khul raha hai — draft wahan se bhejo (server email service connected nahi)");
+    "?subject="+encodeURIComponent(subject)+"&body="+encodeURIComponent(body);
 }
 function copyInvoiceText(id){
   const i=db.invoices.find(x=>x.id===id);if(!i)return;
@@ -2676,11 +2692,21 @@ let deferredInstall=null;
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredInstall=e;
   const b=$("installBtn");if(b)b.style.display=""});
 async function installApp(){
-  if(!deferredInstall)return toast("Install prompt available nahi — browser menu se 'Add to Home Screen' karo");
-  deferredInstall.prompt();
-  const choice=await deferredInstall.userChoice.catch(()=>null);
-  if(choice&&choice.outcome==="accepted")$("installBtn").style.display="none";
-  deferredInstall=null;
+  if(window.matchMedia&&window.matchMedia("(display-mode: standalone)").matches)
+    return toast("App already installed hai — home screen se kholo");
+  if(deferredInstall){
+    deferredInstall.prompt();
+    const choice=await deferredInstall.userChoice.catch(()=>null);
+    if(choice&&choice.outcome==="accepted")toast("App install ho gaya");
+    deferredInstall=null;return;
+  }
+  const ua=navigator.userAgent||"";
+  let how;
+  if(/iPhone|iPad|iPod/i.test(ua))how="iPhone/iPad: Safari mein Share button dabao, phir 'Add to Home Screen' select karo.";
+  else if(/Android/i.test(ua))how="Android: Chrome ke ⋮ menu mein 'Install app' ya 'Add to Home screen' dabao.";
+  else if(/Edg\//.test(ua))how="Edge: address bar ke right side install icon, ya ⋯ menu > Apps > 'Install this site as an app'.";
+  else how="Chrome/Edge: address bar ke right side install icon dabao, ya ⋮ menu mein 'Install Finance Dashboard' / 'Save and share > Install page as app'.";
+  alert("📲 Install Finance Dashboard\n\n"+how+"\n\nNote: login aur data ke liye internet lazmi hai.");
 }
 if("serviceWorker" in navigator&&location.protocol.startsWith("http")){
   navigator.serviceWorker.register("sw.js").catch(e=>console.warn("SW register failed",e.message));

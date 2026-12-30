@@ -264,3 +264,34 @@ export/import**.
 - Phase 4/5 live Supabase par test nahi hua — pehle v5 SQL run karke
   upar wali checklist live par chalao, khaas taur par invoice stock/COGS,
   payroll duplicate guard aur backup import (import se pehle export lazmi).
+
+## Bug fixes — Payroll button, Install App, Server email
+
+### Payroll Run button
+- Payroll page par **▶ Run Payroll panel sab se upar** hai, bara button
+  admin/accountant ko hamesha dikhta hai (viewer ko disabled + note).
+- Service worker cache `finance-shell-v6` hai aur HTML **network-first
+  (no-cache)** hai, taake purana cached page naya deploy na chhupaye.
+  Ek dafa hard refresh (Ctrl+Shift+R) kar lo taake naya SW activate ho.
+
+### Install App
+- Header mein **📲 Install App button hamesha** dikhta hai. Browser prompt
+  de to direct install, warna click par Chrome/Edge/Android/iPhone ke
+  steps dikhtay hain.
+- Asal PNG icons `icon-192.png` + `icon-512.png` manifest mein hain
+  (SVG ke saath) — install prompt eligibility ke liye.
+
+### Invoice Email — server se bhejna (Resend)
+1. resend.com par free account banao, API key lo.
+2. Vercel project > Settings > Environment Variables mein add karo:
+   - `RESEND_API_KEY` = tumhari Resend key (sirf server par, code/frontend
+     mein kabhi nahi)
+   - `EMAIL_FROM` = `Finance Dashboard <invoices@tumharadomain.com>`
+3. Vercel par **Redeploy** karo.
+4. Invoice par **✉ Email** dabao — email server se chali jayegi.
+   Key set na ho to saaf toast ke saath mail-app draft khul jayega
+   (fallback).
+- **Honest limit:** Resend free plan par asal customers ko email bhejne
+  ke liye apna domain verify karna hoga (DNS SPF/DKIM records). Domain
+  verify kiye baghair `onboarding@resend.dev` se sirf apni account
+  wali email par test email jati hai.
