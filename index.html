@@ -63,6 +63,7 @@ footer{margin-top:34px;color:#7fa892;font-size:13px;text-align:center}
 <aside>
 <div class="row" style="margin-bottom:22px"><div class="coin" style="width:44px;height:44px;font-size:21px">$</div>
 <div><b>Finance<span class="lbl"> Admin</span></b><p class="sub" style="font-size:12px">General Dashboard</p></div></div>
+<div id="bizSwitcher" style="margin-bottom:16px"></div>
 <div id="sideNav"></div>
 <button class="btn" style="width:100%;margin-top:16px" onclick="installApp()">📲 Install App</button>
 <p class="sub" id="sideNote" style="margin-top:20px;font-size:12px">Live database connected.<br>Login to see your data.</p>
@@ -124,6 +125,10 @@ const DEFAULT_RATES={PKR:1,USD:280,EUR:300,GBP:355};
 function emptyDb(){return{currency:"PKR",rates:{...DEFAULT_RATES},accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[],chartAccounts:[],journalEntries:[],customers:[],vendors:[],payments:[],recurring:[],auditLog:[],attachments:[],teamMembers:[],products:[],stockMovements:[],projects:[],payrollRuns:[],payslips:[]}}
 let PHASE2=true;
 let PHASE4=true;
+let PHASE6=true,businesses=[],currentBusinessId=null,reminderSettings={enabled:true,days:[1,7,14]};
+const bizStamp=()=>PHASE6&&currentBusinessId?{business_id:currentBusinessId}:{};
+const bq=q=>PHASE6&&currentBusinessId?q.eq("business_id",currentBusinessId):q;
+const currentBusiness=()=>businesses.find(b=>b.id===currentBusinessId)||null;
 let db;
 if(CONFIGURED){db=emptyDb()}
 else{try{db=JSON.parse(localStorage.getItem(KEY))||emptyDb()}catch(e){db=emptyDb()}}
@@ -165,13 +170,14 @@ const MAP={
    from:a=>({name:a.name,type:a.type,balance:a.balance})},
  invoices:{to:r=>({id:r.id,client:r.client,amount:+r.amount,due:r.due_date,status:r.status,customerId:r.customer_id||null,
      taxPercent:+r.tax_percent||0,discount:+r.discount||0,amountPaid:+r.amount_paid||0,issueDate:r.issue_date||null,journalId:r.journal_entry_id||null,items:[],
-     currency:r.currency||null,exchangeRate:+r.exchange_rate||1,baseAmount:r.base_amount==null?null:+r.base_amount,projectId:r.project_id||null,cogsJournalId:r.cogs_journal_entry_id||null,stockPosted:!!r.stock_posted}),
+     currency:r.currency||null,exchangeRate:+r.exchange_rate||1,baseAmount:r.base_amount==null?null:+r.base_amount,projectId:r.project_id||null,cogsJournalId:r.cogs_journal_entry_id||null,stockPosted:!!r.stock_posted,lastReminderAt:r.last_reminder_at||null,reminderCount:+r.reminder_count||0}),
    from:i=>({client:i.client,amount:i.amount,due_date:i.due,
      status:PHASE2?i.status:(i.status==="paid"?"paid":i.status==="overdue"?"overdue":"pending"),
      ...(PHASE2?{customer_id:i.customerId||null,tax_percent:i.taxPercent||0,discount:i.discount||0,
        amount_paid:i.amountPaid||0,issue_date:i.issueDate||today(),journal_entry_id:i.journalId||null}:{}),
      ...(PHASE3?{currency:i.currency||db.currency,exchange_rate:i.exchangeRate||1,base_amount:baseOf(i)}:{}),
-     ...(PHASE4?{project_id:i.projectId||null,cogs_journal_entry_id:i.cogsJournalId||null,stock_posted:!!i.stockPosted}:{})})},
+     ...(PHASE4?{project_id:i.projectId||null,cogs_journal_entry_id:i.cogsJournalId||null,stock_posted:!!i.stockPosted}:{}),
+     ...(PHASE6?{last_reminder_at:i.lastReminderAt||null,reminder_count:i.reminderCount||0}:{})})},
  bills:{to:r=>({id:r.id,name:r.name,amount:+r.amount,due:r.due_date,status:r.status,vendorId:r.vendor_id||null,
      amountPaid:+r.amount_paid||0,cat:r.category||"Utilities",journalId:r.journal_entry_id||null,items:[],
      taxPercent:+r.tax_percent||0,issueDate:r.issue_date||null,
@@ -187,7 +193,7 @@ const MAP={
  payroll:{to:r=>({id:r.id,name:r.name,salary:+r.salary,paid:!!r.paid,allowances:+r.allowances||0,deductions:+r.deductions||0,roleTitle:r.role_title||""}),
    from:e=>({name:e.name,salary:e.salary,paid:e.paid,...(PHASE4?{allowances:e.allowances||0,deductions:e.deductions||0,role_title:e.roleTitle||""}:{})})}};
 async function cloudInsert(table,obj){
-  const{data,error}=await sb.from(table).insert({...MAP[table].from(obj),owner_id:wsId()}).select().single();
+  const{data,error}=await sb.from(table).insert({...MAP[table].from(obj),owner_id:wsId(),...bizStamp()}).select().single();
   if(error)throw error;const saved=MAP[table].to(data);
   logAudit("create",table,auditSummary(obj),data.id);return saved}
 async function cloudUpdate(table,id,patch){
@@ -204,7 +210,7 @@ async function logAudit(action,entity,summary,entityId){
     summary:String(summary||"").slice(0,200),actorEmail:user?user.email:"local",at:new Date().toISOString()};
   db.auditLog=db.auditLog||[];db.auditLog.unshift(row);
   if(cloud()&&PHASE3){
-    try{const{data,error}=await sb.from("audit_log").insert({owner_id:wsId(),actor_id:user.id,
+    try{const{data,error}=await sb.from("audit_log").insert({owner_id:wsId(),...bizStamp(),actor_id:user.id,
       actor_email:user.email,action,entity,entity_id:row.entityId,summary:row.summary}).select().single();
       if(error)throw error;row.id=data.id;row.at=data.created_at;
     }catch(e){console.warn("Audit log failed",e.message)}
@@ -223,7 +229,7 @@ const STANDARD_CHART=[
 async function seedChartIfEmpty(){
   if(db.chartAccounts.length||!canWrite()) return;
   if(cloud()){
-    const rows=STANDARD_CHART.map(([code,name,type,normal])=>({owner_id:wsId(),code,name,account_type:type,normal_balance:normal}));
+    const rows=STANDARD_CHART.map(([code,name,type,normal])=>({owner_id:wsId(),...bizStamp(),code,name,account_type:type,normal_balance:normal}));
     const{data,error}=await sb.from("chart_accounts").insert(rows).select();
     if(error) throw error;
     db.chartAccounts=(data||[]).map(r=>({id:r.id,code:r.code,name:r.name,type:r.account_type,normal:r.normal_balance}));
@@ -247,7 +253,7 @@ async function ensureChartAccount(code,name,type,normal){
   if(db.chartAccounts.some(a=>a.code===code))obj.code=String(+code+10);
   if(cloud()){
     const{data,error}=await sb.from("chart_accounts")
-      .insert({owner_id:wsId(),code:obj.code,name:obj.name,account_type:obj.type,normal_balance:obj.normal}).select().single();
+      .insert({owner_id:wsId(),...bizStamp(),code:obj.code,name:obj.name,account_type:obj.type,normal_balance:obj.normal}).select().single();
     if(error){console.warn("Tax Payable seed failed",error.message);return}
     obj.id=data.id;
   }
@@ -275,11 +281,23 @@ async function switchWorkspace(id){
   await loadCloud();updateChrome();render();
   toast(id===user.id?"Switched to your workspace":"Switched to shared workspace ("+myRole+")");
 }
+async function loadBusinesses(W){
+  const{data,error}=await sb.from("businesses").select("*").eq("owner_id",W).order("created_at");
+  if(error){PHASE6=false;businesses=[];currentBusinessId=null;return}
+  PHASE6=true;businesses=(data||[]).map(r=>({id:r.id,name:r.name,type:r.business_type||"general",currency:r.currency||null}));
+  if(!businesses.length&&canWrite()){
+    const{data:created,error:ce}=await sb.from("businesses").insert({owner_id:W,name:"My Business",business_type:"general",currency:db.currency||"PKR"}).select().single();
+    if(!ce&&created)businesses=[{id:created.id,name:created.name,type:created.business_type,currency:created.currency}];
+  }
+  const chosen=localStorage.getItem("finance-business:"+W);
+  currentBusinessId=(businesses.find(b=>b.id===chosen)||businesses[0]||{}).id||null;
+}
 async function loadCloud(){
   await resolveWorkspace();
   const W=wsId();
+  await loadBusinesses(W);
   const tables=Object.keys(MAP);
-  const results=await Promise.all(tables.map(t=>sb.from(t).select("*").eq("owner_id",W).order("created_at",{ascending:false})));
+  const results=await Promise.all(tables.map(t=>bq(sb.from(t).select("*").eq("owner_id",W)).order("created_at",{ascending:false})));
   for(let i=0;i<tables.length;i++){if(results[i].error)throw results[i].error}
   const by={};tables.forEach((t,i)=>by[t]=(results[i].data||[]).map(MAP[t].to));
   let currency=db.currency||"PKR",rates={...DEFAULT_RATES,...(db.rates||{})};
@@ -287,15 +305,18 @@ async function loadCloud(){
   const{data:prof}=await sb.from("profiles").select(profCols).eq("id",W).maybeSingle();
   if(prof&&prof.currency)currency=prof.currency;
   if(prof&&prof.exchange_rates)rates={...DEFAULT_RATES,...prof.exchange_rates};
+  if(PHASE6){const{data:rp}=await sb.from("profiles").select("reminder_enabled,reminder_days").eq("id",W).maybeSingle();
+    if(rp)reminderSettings={enabled:rp.reminder_enabled!==false,days:String(rp.reminder_days||"1,7,14").split(",").map(Number).filter(n=>n>0)}}
+  const biz=currentBusiness(); if(biz&&biz.currency)currency=biz.currency;
   const[chartRes,entryRes,lineRes]=await Promise.all([
-    sb.from("chart_accounts").select("*").eq("owner_id",W).order("code"),
-    sb.from("journal_entries").select("*").eq("owner_id",W).order("entry_date",{ascending:false}),
-    sb.from("journal_lines").select("*").eq("owner_id",W)]);
+    bq(sb.from("chart_accounts").select("*").eq("owner_id",W)).order("code"),
+    bq(sb.from("journal_entries").select("*").eq("owner_id",W)).order("entry_date",{ascending:false}),
+    bq(sb.from("journal_lines").select("*").eq("owner_id",W))]);
   const accountingMissing=!!(chartRes.error||entryRes.error||lineRes.error);
   if(accountingMissing)console.warn("Accounting tables missing — run supabase-schema-v2.sql");
   const linesBy={};(lineRes.data||[]).forEach(l=>{(linesBy[l.entry_id]=linesBy[l.entry_id]||[]).push({id:l.id,accountId:l.account_id,debit:+l.debit,credit:+l.credit})});
   const p2=await Promise.all(["customers","vendors","invoice_items","bill_items","payments","recurring_templates"]
-    .map(t=>sb.from(t).select("*").eq("owner_id",W).order("created_at",{ascending:false})));
+    .map(t=>bq(sb.from(t).select("*").eq("owner_id",W)).order("created_at",{ascending:false})));
   PHASE2=!p2.some(r=>r.error);
   const invItems={},billItems={};
   if(PHASE2){
@@ -307,8 +328,8 @@ async function loadCloud(){
   let auditLog=[],attachments=[],teamMembers=[];
   if(PHASE3){
     const p3=await Promise.all([
-      sb.from("audit_log").select("*").eq("owner_id",W).order("created_at",{ascending:false}).limit(500),
-      sb.from("attachments").select("*").eq("owner_id",W).order("created_at",{ascending:false}),
+      bq(sb.from("audit_log").select("*").eq("owner_id",W)).order("created_at",{ascending:false}).limit(500),
+      bq(sb.from("attachments").select("*").eq("owner_id",W)).order("created_at",{ascending:false}),
       sb.from("team_members").select("*").eq("owner_id",W).order("created_at")]);
     if(p3.some(r=>r.error))PHASE3=false;
     else{
@@ -322,7 +343,7 @@ async function loadCloud(){
   }
   let products=[],stockMovements=[],projects=[],payrollRuns=[],payslips=[];
   const p4=await Promise.all(["products","stock_movements","projects","payroll_runs","payslips"]
-    .map(t=>sb.from(t).select("*").eq("owner_id",W).order("created_at",{ascending:false})));
+    .map(t=>bq(sb.from(t).select("*").eq("owner_id",W)).order("created_at",{ascending:false})));
   PHASE4=!p4.some(r=>r.error);
   if(PHASE4){
     products=(p4[0].data||[]).map(r=>({id:r.id,name:r.name,sku:r.sku||"",price:+r.price||0,cost:+r.cost||0,
@@ -352,6 +373,7 @@ async function loadCloud(){
   if(accountingMissing){setTimeout(()=>toast("Run supabase-schema-v2.sql in Supabase SQL Editor to enable accounting",true),600);return}
   if(!PHASE2)setTimeout(()=>toast("Run supabase-schema-v3.sql in Supabase SQL Editor to enable Phase 2 features",true),900);
   if(!PHASE3)setTimeout(()=>toast("Run supabase-schema-v4.sql in Supabase SQL Editor to enable Phase 3 (team, audit, attachments, multi-currency)",true),1200);
+  if(!PHASE6)setTimeout(()=>toast("Run supabase-schema-v6.sql in Supabase SQL Editor to enable multi-business + auto reminders",true),1800);
   if(!PHASE4)setTimeout(()=>toast("Run supabase-schema-v5.sql in Supabase SQL Editor to enable Phase 4 (inventory, projects, payroll runs)",true),1500);
   await seedChartIfEmpty();
   await ensureTaxPayable();
@@ -389,10 +411,10 @@ async function createJournal(date,memo,lines,source){
   const clean=lines.map(l=>({accountId:l.accountId,debit:+l.debit||0,credit:+l.credit||0}));
   if(cloud()){
     const{data:entry,error}=await sb.from("journal_entries")
-      .insert({owner_id:wsId(),entry_date:date,memo,source:source||"manual"}).select().single();
+      .insert({owner_id:wsId(),...bizStamp(),entry_date:date,memo,source:source||"manual"}).select().single();
     if(error)throw error;
     const{data:savedLines,error:lineErr}=await sb.from("journal_lines")
-      .insert(clean.map(l=>({owner_id:wsId(),entry_id:entry.id,account_id:l.accountId,debit:l.debit,credit:l.credit}))).select();
+      .insert(clean.map(l=>({owner_id:wsId(),...bizStamp(),entry_id:entry.id,account_id:l.accountId,debit:l.debit,credit:l.credit}))).select();
     if(lineErr){await sb.from("journal_entries").delete().eq("id",entry.id);throw lineErr}
     const je={id:entry.id,date:entry.entry_date,memo:entry.memo,source:entry.source,
       lines:(savedLines||[]).map(l=>({id:l.id,accountId:l.account_id,debit:+l.debit,credit:+l.credit}))};
@@ -659,7 +681,7 @@ ${t.currency&&t.currency!==db.currency?`<br><small class="muted">= ${fmt(baseOf(
 const MUTATION_FNS=["runAgent","add","edit","del","delete","recordPayment","payEmp","sendInvoice",
  "toggleRecurring","postDueRecurring","applyReconcile","submitJournal","setCurrency","saveRates",
  "inviteTeam","removeTeam","changeTeamRole","uploadAttachment","deleteAttachment","markPaid",
- "adjustStock","runPayroll","importBackup","deleteAllEntries","scanReceipt","confirmReceipt","receiptPicked"];
+ "adjustStock","runPayroll","importBackup","deleteAllEntries","scanReceipt","confirmReceipt","receiptPicked","sendReminder","sendAllReminders","addBusiness","renameBusiness","deleteBusiness","saveReminderSettings"];
 function isMutationOnclick(oc){if(!oc)return false;
   return MUTATION_FNS.some(f=>new RegExp("^"+f).test(oc.trim()))}
 function isDeleteOnclick(oc){if(!oc)return false;
@@ -685,6 +707,7 @@ function applyRoleGating(){
 function render(){
   const mods=MODULES.filter(([v])=>v!=="team"||myRole==="admin"||!cloud());
   if(view==="team"&&cloud()&&myRole!=="admin")view="overview";
+  renderBizSwitcher();
   $("sideNav").innerHTML=mods.map(([v,ic,l])=>
    `<button class="sidebtn ${view===v?"active":""}" onclick="go('${v}')"><span>${ic}</span><span class="lbl">${l}</span></button>`).join("");
   const T=totals();
@@ -703,7 +726,7 @@ function render(){
 function go(v){view=v;render();window.scrollTo(0,0)}
 function viewOverview(T){
   const recent=[...db.transactions].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,6);
-  return`<h2 style="margin-bottom:16px">Overview</h2>${lowStockBanner()}
+  return`<h2 style="margin-bottom:16px">Overview</h2>${lowStockBanner()}${remindersPanel()}
   <div class="panel agent" style="margin:0 0 16px"><h2>🤖 Agent Entry</h2>
   <p class="muted" style="margin-bottom:12px">Type naturally — Roman Urdu or English. The agent detects amount, income/expense and category, then adds the entry.</p>
   <div class="row"><input id="agentText" style="flex:1;min-width:260px" placeholder='e.g. bijli ka bill 8000  ·  client ne 500 dollar bheje'>
@@ -844,7 +867,7 @@ async function confirmReceipt(){
       const path=wsId()+"/transaction/"+saved.id+"/"+Date.now()+"_"+safe;
       const up=await sb.storage.from("receipts").upload(path,f,{contentType:f.type});
       if(up.error)throw up.error;
-      const{data,error}=await sb.from("attachments").insert({owner_id:wsId(),
+      const{data,error}=await sb.from("attachments").insert({owner_id:wsId(),...bizStamp(),
         entity_type:"transaction",entity_id:saved.id,file_name:f.name,storage_path:path,
         mime_type:f.type,size_bytes:f.size,uploaded_by:user.id}).select().single();
       if(error){await sb.storage.from("receipts").remove([path]);throw error}
@@ -1145,7 +1168,7 @@ async function addContact(kind){
   const obj={id:uid(),name,email:$("ctEmail").value.trim(),phone:$("ctPhone").value.trim(),address:$("ctAddress").value.trim(),notes:""};
   try{
     if(cloud()&&PHASE2){const{data,error}=await sb.from(kind)
-      .insert({owner_id:wsId(),name:obj.name,email:obj.email,phone:obj.phone,address:obj.address,notes:""}).select().single();
+      .insert({owner_id:wsId(),...bizStamp(),name:obj.name,email:obj.email,phone:obj.phone,address:obj.address,notes:""}).select().single();
       if(error)throw error;obj.id=data.id}
     db[kind].push(obj);logAudit("create",kind,obj.name,obj.id);
   }catch(e){return fail(e)}
@@ -1173,7 +1196,7 @@ async function saveItems(table,refKey,refId,items){
   if(delErr)throw delErr;
   if(!items.length)return[];
   const{data,error}=await sb.from(table).insert(items.map(i=>({
-    owner_id:wsId(),[refKey]:refId,description:i.desc,qty:i.qty,rate:i.rate,
+    owner_id:wsId(),...bizStamp(),[refKey]:refId,description:i.desc,qty:i.qty,rate:i.rate,
     ...(PHASE4?{product_id:i.productId||null}:{})}))).select();
   if(error)throw error;
   return(data||[]).map(r=>({id:r.id,desc:r.description,qty:+r.qty,rate:+r.rate,productId:r.product_id||null}));
@@ -1363,7 +1386,7 @@ async function recordPayment(kind,id,fullAmount){
     const pay={id:uid(),kind,invoiceId:isInv?id:null,billId:isInv?null:id,amount,date,method,journalId:je.id,
       currency:ref.currency||db.currency,exchangeRate:ref.exchangeRate||1,baseAmount:baseAmt};
     if(cloud()&&PHASE2){
-      const{data,error}=await sb.from("payments").insert({owner_id:wsId(),kind,
+      const{data,error}=await sb.from("payments").insert({owner_id:wsId(),...bizStamp(),kind,
         invoice_id:pay.invoiceId,bill_id:pay.billId,amount,paid_date:date,method,journal_entry_id:je.id,
         ...(PHASE3?{currency:pay.currency,exchange_rate:pay.exchangeRate,base_amount:pay.baseAmount}:{})}).select().single();
       if(error)throw error;pay.id=data.id;
@@ -1593,7 +1616,7 @@ async function addRecurring(){
     amount,frequency:$("recFreq").value,nextDate:$("recNext").value,active:true};
   try{
     if(cloud()&&PHASE2){const{data,error}=await sb.from("recurring_templates").insert({
-      owner_id:wsId(),name:obj.name,tx_type:obj.type,category:obj.cat,amount,
+      owner_id:wsId(),...bizStamp(),name:obj.name,tx_type:obj.type,category:obj.cat,amount,
       frequency:obj.frequency,next_date:obj.nextDate,active:true}).select().single();
       if(error)throw error;obj.id=data.id}
     db.recurring.push(obj);logAudit("create","recurring_templates",obj.name,obj.id);
@@ -1762,7 +1785,7 @@ async function addChartAccount(){
   const obj={id:uid(),code,name,type:$("caType").value,normal:$("caNormal").value};
   try{
     if(cloud()){const{data,error}=await sb.from("chart_accounts")
-      .insert({owner_id:wsId(),code,name,account_type:obj.type,normal_balance:obj.normal}).select().single();
+      .insert({owner_id:wsId(),...bizStamp(),code,name,account_type:obj.type,normal_balance:obj.normal}).select().single();
       if(error)throw error; obj.id=data.id}
     db.chartAccounts.push(obj);logAudit("create","chart_accounts",obj.code+" "+obj.name,obj.id);
   }catch(e){return fail(e)}
@@ -2040,7 +2063,7 @@ async function runPayroll(){
     const je=await createJournal(month+"-01","Payroll run — "+month,lines,"payroll");
     const run={id:uid(),month,totalGross:gross,totalDeductions:ded,totalNet:net,journalId:je.id};
     if(cloud()&&PHASE4){
-      const{data,error}=await sb.from("payroll_runs").insert({owner_id:wsId(),month,
+      const{data,error}=await sb.from("payroll_runs").insert({owner_id:wsId(),...bizStamp(),month,
         total_gross:gross,total_deductions:ded,total_net:net,journal_entry_id:je.id}).select().single();
       if(error){await deleteJournal(je.id).catch(()=>{});throw error}
       run.id=data.id;
@@ -2050,7 +2073,7 @@ async function runPayroll(){
       const slip={id:uid(),runId:run.id,employeeId:e.id,employeeName:e.name,month,
         basic:+e.salary||0,allowances:+e.allowances||0,deductions:+e.deductions||0,net:empNet(e)};
       if(cloud()&&PHASE4){
-        const{data,error}=await sb.from("payslips").insert({owner_id:wsId(),run_id:run.id,
+        const{data,error}=await sb.from("payslips").insert({owner_id:wsId(),...bizStamp(),run_id:run.id,
           employee_id:e.id,employee_name:e.name,month,basic:slip.basic,allowances:slip.allowances,
           deductions:slip.deductions,net:slip.net}).select().single();
         if(error)throw error;slip.id=data.id;
@@ -2078,6 +2101,7 @@ function viewSettings(){
   <div class="row"><button class="btn ghost" onclick="switchWorkspace('${user.id}')">My workspace</button>
   ${myMemberships.map(m=>`<button class="btn ghost" onclick="switchWorkspace('${m.owner_id}')">${esc(m.owner_email||"Shared workspace")} (${m.role})</button>`).join("")}
   </div></div>`:""}
+  ${businessesPanel()}${reminderSettingsPanel()}
   <div class="panel"><h2>Data</h2><div class="row">
   <button class="btn" onclick="deleteAllEntries()">Delete all my entries</button>
   <button class="btn ghost" onclick="exportCSV()">Export transactions CSV</button>
@@ -2113,7 +2137,7 @@ async function deleteAllEntries(){
     if(!confirm("Delete ALL your finance entries from the database?"))return;
     try{
       for(const t of [...(PHASE4?["payslips","payroll_runs","stock_movements"]:[]),...(PHASE3?["attachments"]:[]),...(PHASE2?["payments","invoice_items","bill_items","recurring_templates"]:[]),"journal_lines","journal_entries",...Object.keys(MAP)]){
-        const{error}=await sb.from(t).delete().eq("owner_id",wsId());if(error)throw error}}
+        const{error}=await bq(sb.from(t).delete().eq("owner_id",wsId()));if(error)throw error}}
     catch(e){return fail(e)}
     db={...emptyDb(),currency:db.currency,rates:db.rates,chartAccounts:db.chartAccounts,customers:db.customers,vendors:db.vendors,auditLog:db.auditLog,teamMembers:db.teamMembers,products:db.products,projects:db.projects};
     logAudit("delete","workspace","Delete all entries",wsId());render();toast("All entries deleted (chart, customers/vendors, team + audit kept)");return}
@@ -2244,7 +2268,7 @@ async function uploadAttachment(input){
   try{
     const up=await sb.storage.from("receipts").upload(path,f,{contentType:f.type});
     if(up.error)throw up.error;
-    const{data,error}=await sb.from("attachments").insert({owner_id:wsId(),
+    const{data,error}=await sb.from("attachments").insert({owner_id:wsId(),...bizStamp(),
       entity_type:attachCtx.type,entity_id:attachCtx.id,file_name:f.name,storage_path:path,
       mime_type:f.type,size_bytes:f.size,uploaded_by:user.id}).select().single();
     if(error){await sb.storage.from("receipts").remove([path]);throw error}
@@ -2291,7 +2315,7 @@ async function recordStockMovement(product,qtyChange,type,reason,refType,refId){
   if(cloud()&&PHASE4){
     const{error:upErr}=await sb.from("products").update({stock_qty:product.stockQty}).eq("id",product.id);
     if(upErr)throw upErr;
-    const{data,error}=await sb.from("stock_movements").insert({owner_id:wsId(),product_id:product.id,
+    const{data,error}=await sb.from("stock_movements").insert({owner_id:wsId(),...bizStamp(),product_id:product.id,
       product_name:product.name,movement_type:type,qty_change:qtyChange,reason:mv.reason,
       ref_type:mv.refType,ref_id:mv.refId}).select().single();
     if(error)throw error;mv.id=data.id;mv.at=data.created_at;
@@ -2395,7 +2419,7 @@ async function addProduct(){
     reorderLevel:parseFloat($("prodReorder").value)||0};
   try{
     if(cloud()&&PHASE4){
-      const{data,error}=await sb.from("products").insert({owner_id:wsId(),name:obj.name,sku:obj.sku,
+      const{data,error}=await sb.from("products").insert({owner_id:wsId(),...bizStamp(),name:obj.name,sku:obj.sku,
         price:obj.price,cost:obj.cost,stock_qty:0,reorder_level:obj.reorderLevel}).select().single();
       if(error)throw error;obj.id=data.id;
     }
@@ -2501,7 +2525,7 @@ async function addProject(){
   const obj={id:uid(),name,code:$("projCode").value.trim(),status:$("projStatus").value,notes:$("projNotes").value.trim()};
   try{
     if(cloud()&&PHASE4){
-      const{data,error}=await sb.from("projects").insert({owner_id:wsId(),name:obj.name,code:obj.code,
+      const{data,error}=await sb.from("projects").insert({owner_id:wsId(),...bizStamp(),name:obj.name,code:obj.code,
         status:obj.status,notes:obj.notes}).select().single();
       if(error)throw error;obj.id=data.id;
     }
@@ -2606,6 +2630,202 @@ function copyInvoiceText(id){
   if(navigator.clipboard)navigator.clipboard.writeText(invoiceText(i));
   toast("Invoice text copied — WhatsApp/email mein paste kar do");
 }
+
+/* ---------- Phase 6: Multi-business workspaces + Auto late-payment reminders ---------- */
+const BIZ_TYPES=["general","restaurant","clinic","agency","shop","other"];
+const BIZ_PRESETS={
+ restaurant:[["6100","Food Cost","Expense","Debit"],["4200","Delivery Income","Income","Credit"],["6200","Kitchen Supplies","Expense","Debit"]],
+ clinic:[["4300","Patient Fees","Income","Credit"],["6300","Medicine Cost","Expense","Debit"],["6400","Lab Charges","Expense","Debit"]],
+ agency:[["4400","Client Retainer","Income","Credit"],["6500","Ad Spend","Expense","Debit"],["6600","Freelancer Cost","Expense","Debit"]],
+ shop:[["4500","Retail Sales","Income","Credit"],["6700","Packaging","Expense","Debit"]],
+ general:[],other:[]};
+function renderBizSwitcher(){
+  const el=$("bizSwitcher");if(!el)return;
+  if(!cloud()||!PHASE6||!businesses.length){el.innerHTML="";return}
+  el.innerHTML=`<label class="sub" style="font-size:12px">Business</label>
+  <select id="bizSel" onchange="switchBusiness(this.value)" style="width:100%;margin-top:4px">
+  ${businesses.map(b=>`<option value="${b.id}" ${b.id===currentBusinessId?"selected":""}>${esc(b.name)} (${esc(b.type)})</option>`).join("")}
+  </select>`;
+}
+async function switchBusiness(id){
+  currentBusinessId=id;
+  localStorage.setItem("finance-business:"+wsId(),id);
+  try{await loadCloud()}catch(e){return fail(e)}
+  updateChrome();render();
+  const b=currentBusiness();toast("Business: "+(b?b.name:""));
+}
+async function seedBusinessPresets(type){
+  for(const[code,name,t,normal]of(BIZ_PRESETS[type]||[]))
+    await ensureChartAccount(code,name,t,normal);
+}
+async function addBusiness(){
+  if(!canWrite())return toast("Viewer role is read-only",true);
+  if(cloud()&&!PHASE6)return toast("Run supabase-schema-v6.sql first, then refresh",true);
+  const name=(prompt("Business name (e.g. Flame Restaurant, City Clinic, My Agency):","")||"").trim();
+  if(!name)return;
+  let type=(prompt("Business type: "+BIZ_TYPES.join(", "),"general")||"general").trim().toLowerCase();
+  if(!BIZ_TYPES.includes(type))type="general";
+  let currency=(prompt("Currency: PKR, USD, EUR or GBP",db.currency)||db.currency).trim().toUpperCase();
+  if(!["PKR","USD","EUR","GBP"].includes(currency))currency=db.currency;
+  try{
+    const{data,error}=await sb.from("businesses")
+      .insert({owner_id:wsId(),name,business_type:type,currency}).select().single();
+    if(error)throw error;
+    businesses.push({id:data.id,name:data.name,type:data.business_type,currency:data.currency});
+    logAudit("create","businesses",name,data.id);
+    await switchBusiness(data.id);       /* loads empty data + seeds standard chart */
+    await seedBusinessPresets(type);     /* type-specific chart accounts */
+    render();
+  }catch(e){return fail(e)}
+  toast("Business added: "+name+" — is ka data bilkul alag rahega");
+}
+async function renameBusiness(id){
+  if(!canWrite())return toast("Viewer role is read-only",true);
+  const b=businesses.find(x=>x.id===id);if(!b)return;
+  const name=(prompt("Business name:",b.name)||"").trim();if(!name)return;
+  try{
+    const{error}=await sb.from("businesses").update({name}).eq("id",id);
+    if(error)throw error;
+  }catch(e){return fail(e)}
+  b.name=name;logAudit("update","businesses","Renamed to "+name,id);render();toast("Business renamed");
+}
+async function deleteBusiness(id){
+  if(cloud()&&myRole!=="admin")return toast("Only admin can delete a business",true);
+  const b=businesses.find(x=>x.id===id);if(!b)return;
+  if(businesses.length<=1)return toast("Aakhri business delete nahi ho sakta — pehle dusra banao",true);
+  if(!confirm("Delete business \""+b.name+"\" AND all its data (transactions, invoices, journal, products...)? Ye wapas nahi ayega."))return;
+  const tables=["payslips","payroll_runs","stock_movements","attachments","payments","invoice_items","bill_items",
+    "recurring_templates","journal_lines","journal_entries","transactions","invoices","bills","budgets",
+    "payroll","accounts","customers","vendors","products","projects","chart_accounts","audit_log"];
+  try{
+    for(const t of tables){
+      const{error}=await sb.from(t).delete().eq("owner_id",wsId()).eq("business_id",id);
+      if(error&&!/does not exist|schema cache/i.test(error.message))throw error;
+    }
+    const{error}=await sb.from("businesses").delete().eq("id",id);
+    if(error)throw error;
+  }catch(e){return fail(e)}
+  businesses=businesses.filter(x=>x.id!==id);
+  if(currentBusinessId===id)currentBusinessId=businesses[0].id;
+  localStorage.setItem("finance-business:"+wsId(),currentBusinessId);
+  try{await loadCloud()}catch(e){}
+  render();toast("Business deleted: "+b.name);
+}
+function businessesPanel(){
+  if(!cloud())return"";
+  if(!PHASE6)return`<div class="panel"><h2>Businesses</h2>
+    <p class="muted">Multi-business ke liye <b>supabase-schema-v6.sql</b> Supabase SQL Editor mein run karo, phir refresh. Ek hi dashboard mein restaurant, clinic, agency — har business ka data alag.</p></div>`;
+  return`<div class="panel"><h2>Businesses (${businesses.length})</h2>
+  <p class="muted" style="margin-bottom:12px">Ek purchase, kai businesses — sidebar se switch karo, har business ka data, chart aur reports bilkul alag rehte hain. Team roles poore workspace par lagte hain.</p>
+  <table><tr><th>Business</th><th>Type</th><th>Currency</th><th></th></tr>
+  ${businesses.map(b=>`<tr><td><b>${esc(b.name)}</b>${b.id===currentBusinessId?' <span class="badge paid">current</span>':""}</td>
+  <td>${esc(b.type)}</td><td>${esc(b.currency||db.currency)}</td>
+  <td><div class="row">${b.id!==currentBusinessId?`<button class="btn ghost small" onclick="switchBusiness('${b.id}')">Open</button>`:""}
+  <button class="btn ghost small" onclick="renameBusiness('${b.id}')">Rename</button>
+  <button class="btn ghost small" onclick="deleteBusiness('${b.id}')">Delete</button></div></td></tr>`).join("")}
+  </table><div class="row" style="margin-top:14px">
+  <button class="btn" onclick="addBusiness()">+ Add business</button></div></div>`;
+}
+/* ----- Auto late-payment reminders (agent) ----- */
+function daysOverdue(i){
+  const d=Math.floor((new Date(today())-new Date(i.due))/86400000);
+  return isNaN(d)?0:d;
+}
+function reminderDueList(){
+  if(!reminderSettings.enabled)return[];
+  const days=[...reminderSettings.days].sort((a,b)=>a-b);
+  if(!days.length)return[];
+  return db.invoices.filter(i=>{
+    if(["paid","draft"].includes(invoiceStatus(i)))return false;
+    if(invoiceBalance(i)<=0)return false;
+    const cust=db.customers.find(c=>c.id===i.customerId);
+    if(!cust||!cust.email)return false;
+    const od=daysOverdue(i); if(od<days[0])return false;
+    if((i.reminderCount||0)>=days.length)return false;
+    if(od<days[i.reminderCount||0])return false;
+    if(i.lastReminderAt&&String(i.lastReminderAt).slice(0,10)===today())return false;
+    return true;
+  }).map(i=>({invoice:i,daysOverdue:daysOverdue(i),
+    email:(db.customers.find(c=>c.id===i.customerId)||{}).email}));
+}
+function remindersPanel(){
+  if(!cloud())return"";
+  const due=reminderDueList();
+  if(!due.length)return"";
+  return`<div class="panel agent" style="margin:0 0 16px"><h2>⏰ Agent — Late payment reminders due (${due.length})</h2>
+  <p class="muted" style="margin-bottom:12px">Schedule: due date ke ${reminderSettings.days.join(", ")} din baad. Ek din mein ek invoice par ek hi reminder jata hai.</p>
+  ${due.map(({invoice:i,daysOverdue:od,email})=>`<div class="row" style="justify-content:space-between;padding:9px 0;border-bottom:1px solid #173528">
+    <span><b>${esc(i.client)}</b> · balance ${fmtCur(invoiceBalance(i),i.currency)} · due ${i.due} (${od} din late)<br>
+    <small class="muted">${esc(email)} · reminders sent: ${i.reminderCount||0}</small></span>
+    <button class="btn small" onclick="sendReminder('${i.id}')">Send reminder</button></div>`).join("")}
+  <div class="row" style="margin-top:14px"><button class="btn" onclick="sendAllReminders()">Send all (${due.length})</button></div></div>`;
+}
+async function sendReminder(id,quiet){
+  if(!canWrite()){if(!quiet)toast("Viewer role is read-only",true);return false}
+  const i=db.invoices.find(x=>x.id===id);if(!i)return false;
+  const cust=db.customers.find(c=>c.id===i.customerId);
+  const to=cust&&cust.email?cust.email:"";
+  if(!to){if(!quiet)toast("Customer email nahi hai — pehle Customers mein email add karo",true);return false}
+  const biz=currentBusiness();
+  const subject="Payment reminder — "+(biz?biz.name+" — ":"")+i.client+" — balance "+fmtCur(invoiceBalance(i),i.currency)+" overdue since "+i.due;
+  const body="Assalam-o-Alaikum "+i.client+",\n\nYe ek friendly reminder hai: invoice balance "+
+    fmtCur(invoiceBalance(i),i.currency)+" due date "+i.due+" se overdue hai ("+daysOverdue(i)+" din).\n\n"+
+    invoiceText(i)+"\n\nPlease payment bhej kar inform kar dein. Shukriya!";
+  try{
+    const r=await fetch("/api/send-invoice",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({to,subject,text:body,client:i.client,balance:invoiceBalance(i),
+        currency:i.currency||db.currency,due:i.due,reminder:true})});
+    const data=await r.json().catch(()=>({}));
+    if(!(r.ok&&data.ok)){
+      if(!quiet)toast(data&&data.code==="not_configured"
+        ?"Server email configured nahi (RESEND_API_KEY) — reminder nahi gaya"
+        :"Reminder failed: "+((data&&data.error)||r.status),true);
+      return false;
+    }
+  }catch(e){if(!quiet)toast("Reminder failed: "+e.message,true);return false}
+  i.lastReminderAt=new Date().toISOString();i.reminderCount=(i.reminderCount||0)+1;
+  if(cloud()&&PHASE6){
+    const{error}=await sb.from("invoices")
+      .update({last_reminder_at:i.lastReminderAt,reminder_count:i.reminderCount}).eq("id",id);
+    if(error)console.warn("Reminder record save failed",error.message);
+  }
+  logAudit("create","invoice_reminder","Reminder #"+i.reminderCount+" to "+to,id);
+  if(!quiet){render();toast("Reminder sent to "+to)}
+  return true;
+}
+async function sendAllReminders(){
+  const due=reminderDueList();
+  if(!due.length)return toast("Koi reminder due nahi hai");
+  if(!confirm(due.length+" late-payment reminder(s) bhejein?"))return;
+  let ok=0;
+  for(const d of due){if(await sendReminder(d.invoice.id,true))ok++}
+  render();
+  toast(ok+" / "+due.length+" reminders sent",ok<due.length);
+}
+function reminderSettingsPanel(){
+  if(!cloud())return"";
+  return`<div class="panel"><h2>⏰ Auto late-payment reminders</h2>
+  <p class="muted" style="margin-bottom:12px">Agent overdue invoices check karke Overview par "Reminders due" list dikhata hai; Send dabane par email chali jati hai aur record save ho jata hai (ek din mein duplicate nahi). Background mein khud bhejne ke liye Vercel Cron setup README mein hai.</p>
+  <div class="row">
+  <label class="muted"><input type="checkbox" id="remEnabled" ${reminderSettings.enabled?"checked":""}> Enabled</label>
+  <label class="muted">Schedule (due ke baad din, comma se) <input id="remDays" value="${reminderSettings.days.join(",")}" style="width:130px"></label>
+  <button class="btn" onclick="saveReminderSettings()">Save reminder settings</button></div></div>`;
+}
+async function saveReminderSettings(){
+  if(cloud()&&myRole!=="admin")return toast("Only admin can change reminder settings",true);
+  const days=$("remDays").value.split(",").map(x=>parseInt(x,10)).filter(n=>n>0&&n<=365);
+  if(!days.length)return toast("Schedule mein kam se kam ek din likho, jese 1,7,14",true);
+  reminderSettings={enabled:$("remEnabled").checked,days:[...new Set(days)].sort((a,b)=>a-b)};
+  if(cloud()&&PHASE6){
+    const{error}=await sb.from("profiles")
+      .update({reminder_enabled:reminderSettings.enabled,reminder_days:reminderSettings.days.join(",")})
+      .eq("id",wsId());
+    if(error)return fail(error);
+  }
+  logAudit("update","reminder_settings",reminderSettings.days.join(","),wsId());
+  render();toast("Reminder settings saved");
+}
+
 /* ----- Export / Import full JSON backup ----- */
 function exportBackup(){
   const data={app:"finance-dashboard",version:5,exportedAt:new Date().toISOString(),
@@ -2668,40 +2888,40 @@ async function importBackupCloud(data){
       if(error)throw new Error(table+": "+error.message);
     }
   };
-  const chart=(data.chartAccounts||[]).map(a=>({id:mapId(a.id),owner_id:W,code:a.code,
+  const chart=(data.chartAccounts||[]).map(a=>({id:mapId(a.id),owner_id:W,...bizStamp(),code:a.code,
     name:a.name,account_type:a.type,normal_balance:a.normal}));
   await ins("chart_accounts",chart);
-  await ins("accounts",(data.accounts||[]).map(a=>({id:mapId(a.id),owner_id:W,
+  await ins("accounts",(data.accounts||[]).map(a=>({id:mapId(a.id),owner_id:W,...bizStamp(),
     name:a.name,type:a.type,balance:a.balance})));
-  await ins("customers",(data.customers||[]).map(c=>({id:mapId(c.id),owner_id:W,name:c.name,
+  await ins("customers",(data.customers||[]).map(c=>({id:mapId(c.id),owner_id:W,...bizStamp(),name:c.name,
     email:c.email||"",phone:c.phone||"",address:c.address||"",notes:c.notes||""})));
-  await ins("vendors",(data.vendors||[]).map(c=>({id:mapId(c.id),owner_id:W,name:c.name,
+  await ins("vendors",(data.vendors||[]).map(c=>({id:mapId(c.id),owner_id:W,...bizStamp(),name:c.name,
     email:c.email||"",phone:c.phone||"",address:c.address||"",notes:c.notes||""})));
   if(PHASE4){
-    await ins("products",(data.products||[]).map(pr=>({id:mapId(pr.id),owner_id:W,name:pr.name,
+    await ins("products",(data.products||[]).map(pr=>({id:mapId(pr.id),owner_id:W,...bizStamp(),name:pr.name,
       sku:pr.sku||"",price:pr.price||0,cost:pr.cost||0,stock_qty:pr.stockQty||0,
       reorder_level:pr.reorderLevel||0})));
-    await ins("projects",(data.projects||[]).map(pr=>({id:mapId(pr.id),owner_id:W,name:pr.name,
+    await ins("projects",(data.projects||[]).map(pr=>({id:mapId(pr.id),owner_id:W,...bizStamp(),name:pr.name,
       code:pr.code||"",status:pr.status||"active",notes:pr.notes||""})));
   }
-  await ins("budgets",(data.budgets||[]).map(b=>({id:mapId(b.id),owner_id:W,
+  await ins("budgets",(data.budgets||[]).map(b=>({id:mapId(b.id),owner_id:W,...bizStamp(),
     category:b.cat,limit_amount:b.limit})));
-  await ins("payroll",(data.employees||[]).map(e=>({id:mapId(e.id),owner_id:W,name:e.name,
+  await ins("payroll",(data.employees||[]).map(e=>({id:mapId(e.id),owner_id:W,...bizStamp(),name:e.name,
     salary:e.salary,paid:!!e.paid,
     ...(PHASE4?{allowances:e.allowances||0,deductions:e.deductions||0,role_title:e.roleTitle||""}:{})})));
-  if(PHASE2)await ins("recurring_templates",(data.recurring||[]).map(r=>({id:mapId(r.id),owner_id:W,
+  if(PHASE2)await ins("recurring_templates",(data.recurring||[]).map(r=>({id:mapId(r.id),owner_id:W,...bizStamp(),
     name:r.name,tx_type:r.type,category:r.cat,amount:r.amount,frequency:r.frequency,
     next_date:r.nextDate,active:r.active!==false})));
   const journalRows=[],lineRows=[];
   (data.journalEntries||[]).forEach(j=>{
     const jid=mapId(j.id);
-    journalRows.push({id:jid,owner_id:W,entry_date:j.date,memo:j.memo||"",source:j.source||"manual"});
-    (j.lines||[]).forEach(l=>lineRows.push({id:newId(),owner_id:W,entry_id:jid,
+    journalRows.push({id:jid,owner_id:W,...bizStamp(),entry_date:j.date,memo:j.memo||"",source:j.source||"manual"});
+    (j.lines||[]).forEach(l=>lineRows.push({id:newId(),owner_id:W,...bizStamp(),entry_id:jid,
       account_id:mapId(l.accountId),debit:l.debit||0,credit:l.credit||0}));
   });
   await ins("journal_entries",journalRows);
   await ins("journal_lines",lineRows);
-  await ins("invoices",(data.invoices||[]).map(i=>({id:mapId(i.id),owner_id:W,client:i.client,
+  await ins("invoices",(data.invoices||[]).map(i=>({id:mapId(i.id),owner_id:W,...bizStamp(),client:i.client,
     amount:i.amount,due_date:i.due,status:i.status,
     ...(PHASE2?{customer_id:mapId(i.customerId),tax_percent:i.taxPercent||0,discount:i.discount||0,
       amount_paid:i.amountPaid||0,issue_date:i.issueDate||today(),journal_entry_id:mapId(i.journalId)}:{}),
@@ -2709,7 +2929,7 @@ async function importBackupCloud(data){
       base_amount:i.baseAmount==null?i.amount:i.baseAmount}:{}),
     ...(PHASE4?{project_id:mapId(i.projectId),cogs_journal_entry_id:mapId(i.cogsJournalId),
       stock_posted:!!i.stockPosted}:{})})));
-  await ins("bills",(data.bills||[]).map(b=>({id:mapId(b.id),owner_id:W,name:b.name,
+  await ins("bills",(data.bills||[]).map(b=>({id:mapId(b.id),owner_id:W,...bizStamp(),name:b.name,
     amount:b.amount,due_date:b.due,status:b.status,
     ...(PHASE2?{vendor_id:mapId(b.vendorId),amount_paid:b.amountPaid||0,category:b.cat||"Utilities",
       journal_entry_id:mapId(b.journalId)}:{}),
@@ -2719,35 +2939,35 @@ async function importBackupCloud(data){
     ...(PHASE4?{project_id:mapId(b.projectId),restock:!!b.restock,stock_posted:!!b.stockPosted}:{})})));
   if(PHASE2){
     const invItems=[],billItems=[];
-    (data.invoices||[]).forEach(i=>(i.items||[]).forEach(it=>invItems.push({id:newId(),owner_id:W,
+    (data.invoices||[]).forEach(i=>(i.items||[]).forEach(it=>invItems.push({id:newId(),owner_id:W,...bizStamp(),
       invoice_id:mapId(i.id),description:it.desc,qty:it.qty,rate:it.rate,
       ...(PHASE4?{product_id:mapId(it.productId)}:{})})));
-    (data.bills||[]).forEach(b=>(b.items||[]).forEach(it=>billItems.push({id:newId(),owner_id:W,
+    (data.bills||[]).forEach(b=>(b.items||[]).forEach(it=>billItems.push({id:newId(),owner_id:W,...bizStamp(),
       bill_id:mapId(b.id),description:it.desc,qty:it.qty,rate:it.rate,
       ...(PHASE4?{product_id:mapId(it.productId)}:{})})));
     await ins("invoice_items",invItems);
     await ins("bill_items",billItems);
   }
-  await ins("transactions",(data.transactions||[]).map(t=>({id:mapId(t.id),owner_id:W,
+  await ins("transactions",(data.transactions||[]).map(t=>({id:mapId(t.id),owner_id:W,...bizStamp(),
     tx_date:t.date,description:t.desc,category:t.cat,tx_type:t.type,amount:t.amount,
     account:t.account||"",account_id:mapId(t.accountId),journal_entry_id:mapId(t.journalId),
     ...(PHASE2?{reconciled:!!t.reconciled}:{}),
     ...(PHASE3?{currency:t.currency||data.currency||"PKR",exchange_rate:t.exchangeRate||1,
       base_amount:t.baseAmount==null?t.amount:t.baseAmount}:{}),
     ...(PHASE4?{project_id:mapId(t.projectId)}:{})})));
-  if(PHASE2)await ins("payments",(data.payments||[]).map(pay=>({id:mapId(pay.id),owner_id:W,
+  if(PHASE2)await ins("payments",(data.payments||[]).map(pay=>({id:mapId(pay.id),owner_id:W,...bizStamp(),
     kind:pay.kind,invoice_id:mapId(pay.invoiceId),bill_id:mapId(pay.billId),amount:pay.amount,
     paid_date:pay.date,method:pay.method||"Cash",journal_entry_id:mapId(pay.journalId),
     ...(PHASE3?{currency:pay.currency||data.currency||"PKR",exchange_rate:pay.exchangeRate||1,
       base_amount:pay.baseAmount==null?pay.amount:pay.baseAmount}:{})})));
   if(PHASE4){
-    await ins("stock_movements",(data.stockMovements||[]).map(m=>({id:newId(),owner_id:W,
+    await ins("stock_movements",(data.stockMovements||[]).map(m=>({id:newId(),owner_id:W,...bizStamp(),
       product_id:mapId(m.productId),product_name:m.productName||"",movement_type:m.type||"adjust",
       qty_change:m.qtyChange||0,reason:m.reason||"",ref_type:m.refType||"",ref_id:mapId(m.refId)})));
-    await ins("payroll_runs",(data.payrollRuns||[]).map(r=>({id:mapId(r.id),owner_id:W,
+    await ins("payroll_runs",(data.payrollRuns||[]).map(r=>({id:mapId(r.id),owner_id:W,...bizStamp(),
       month:r.month,total_gross:r.totalGross||0,total_deductions:r.totalDeductions||0,
       total_net:r.totalNet||0,journal_entry_id:mapId(r.journalId)})));
-    await ins("payslips",(data.payslips||[]).map(sl=>({id:newId(),owner_id:W,
+    await ins("payslips",(data.payslips||[]).map(sl=>({id:newId(),owner_id:W,...bizStamp(),
       run_id:mapId(sl.runId),employee_id:mapId(sl.employeeId),employee_name:sl.employeeName||"",
       month:sl.month,basic:sl.basic||0,allowances:sl.allowances||0,
       deductions:sl.deductions||0,net:sl.net||0})));

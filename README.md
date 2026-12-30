@@ -331,3 +331,67 @@ dhundli ya kati hui receipt par amount/date ghalat parh sakta hai, is
 liye Confirm se pehle fields check karna lazmi hai. Key set na ho to
 scanner saaf bata deta hai aur fields khud bhar kar entry ban sakti
 hai. Photo max 5 MB. Groq free tier ki daily limits apply hoti hain.
+
+## Phase 6 — Multi-business + Auto late-payment reminders
+
+### Multi-business (ek purchase, kai businesses)
+Client ke 2-3 businesses hon — restaurant, clinic, agency, shop ya general —
+sab ek hi dashboard mein, har business ka data bilkul alag.
+
+1. `supabase-schema-v6.sql` Supabase SQL Editor mein run karo (safe re-run).
+   Purana data khud "My Business" mein chala jayega, kuch delete nahi hoga.
+2. Hard refresh karo. Left sidebar mein **Business switcher** ayega.
+3. Settings > **Businesses** > **+ Add business**: naam, type
+   (restaurant/clinic/agency/shop/general/other) aur currency do.
+   Type ke hisaab se extra chart accounts khud ban jate hain
+   (restaurant: Food Cost, Delivery Income; clinic: Patient Fees,
+   Medicine Cost; agency: Client Retainer, Ad Spend).
+4. Sidebar se business switch karo — transactions, invoices, journal,
+   products, payroll, reports sab sirf usi business ke dikhenge.
+   Rename/Delete Settings se hai (delete admin-only, us business ka
+   saara data cascade delete hota hai, aakhri business delete nahi hota).
+- Team roles (Admin/Accountant/Viewer) poore workspace par lagte hain,
+  har business ke liye alag nahi.
+
+### Auto late-payment reminders (agent)
+- Settings > **Auto late-payment reminders**: on/off aur schedule
+  (default due date ke 1, 7, 14 din baad).
+- Login par agent overdue invoices (customer email ke saath) check karke
+  Overview par **"Reminders due"** list dikhata hai — **Send reminder**
+  ya **Send all** dabao, email Resend se chali jayegi, record
+  (`last_reminder_at`, `reminder_count`) save ho jata hai taake ek din
+  mein duplicate na jaye. Audit log mein bhi entry banti hai.
+- Customer ka email Customers module mein lazmi hai, warna reminder
+  list mein nahi ayega.
+
+### Background auto-send (Vercel Cron) — optional
+Login kiye baghair roz khud reminder bhejne ke liye:
+1. Vercel > Settings > Environment Variables mein add karo (sab
+   server-only, frontend/chat mein kabhi nahi):
+   - `CRON_SECRET` = koi lamba random secret
+   - `SUPABASE_URL` = `https://<project>.supabase.co`
+   - `SUPABASE_SERVICE_ROLE_KEY` = Supabase service_role key
+     (Dashboard > Settings > API se; ye sab se powerful key hai,
+     sirf Vercel env mein rakho)
+   - `RESEND_API_KEY` + `EMAIL_FROM` (pehle se lage hon to wahi)
+2. Redeploy karo. `vercel.json` mein cron pehle se hai: roz 09:00 UTC
+   `/api/cron-reminders` chalta hai, wahi schedule/duplicate rules
+   apply hote hain.
+- Env vars set na hon to cron kuch nahi bhejta, saaf
+  `not_configured` jawab deta hai. In-app agent Send phir bhi chalta hai.
+
+### Test checklist
+- [ ] SQL v6 run ke baad purana data "My Business" mein dikhe
+- [ ] Naya business (restaurant) banao — dashboard khaali ho, Food Cost
+      chart account dikhe; entry daalo
+- [ ] Wapas pehle business par switch karo — nayi entry wahan NA dikhe
+- [ ] Overdue invoice + customer email par Overview mein reminder due
+      aye; Send karo, email jaye, list se hat jaye (duplicate nahi)
+- [ ] Settings se schedule badlo, save ho
+- [ ] Viewer login se business add/delete aur reminder send na ho
+
+**Honest limits:** Background auto-send sirf Vercel Cron + service_role
+key ke saath hota hai; baghair us ke agent login par list dikhata hai
+aur Send tum dabate ho. Email Resend se jati hai — asal customers ke
+liye domain verify lazmi hai (upar wala note). Business delete us ka
+saara data delete kar deta hai — pehle backup export kar lo.
