@@ -43,3 +43,31 @@ dashboard local sample mode mein chalega (browser localStorage, koi login nahi).
 - Tax module sirf simple estimate hai, tax advice nahi.
 - Sample data sirf local mode mein hai. Live mode mein koi demo data nahi ata —
   account khaali start hota hai.
+
+## Phase 1 — Real Accounting Core (v2)
+
+Naye modules: **Chart of Accounts, Journal (double-entry), General Ledger**,
+aur Reports mein **Profit & Loss, Balance Sheet, Trial Balance, Cash Flow** —
+sab journal lines se calculate hotay hain, dummy numbers nahi.
+
+### Upgrade steps (existing live dashboard ke liye)
+1. Supabase → **SQL Editor** → `supabase-schema-v2.sql` ka poora content paste karke **Run** karo.
+   (Sirf nayi tables banti hain: `chart_accounts`, `journal_entries`, `journal_lines`.
+   Purana data delete nahi hota. Safe to re-run.)
+2. Naya `index.html` deploy karo (GitHub push → Vercel auto-deploy).
+3. Login karo — pehli dafa standard Chart of Accounts khud seed ho jayega
+   (Cash, Bank, Accounts Receivable/Payable, Owner Equity, Sales/Service Revenue,
+   Rent, Utilities, Salaries, Software, Marketing, Food, Other Expense).
+4. Test: Agent Entry mein `bijli ka bill 8000` likho → Journal mein balanced entry
+   (Dr Utilities / Cr Cash) banegi, Overview Total Balance foran ghatega.
+   `client ne 500 dollar bheje` → Dr Cash / Cr Sales Revenue.
+5. Reports kholo — P&L, Balance Sheet (Assets = Liabilities + Equity),
+   Trial Balance (debit = credit) check karo.
+
+### Notes
+- Journal entry tabhi post hoti hai jab total debit = total credit ho, warna block.
+- Manual transaction, invoice paid, bill paid aur salary paid bhi balanced journal banatay hain.
+- Naya account opening balance ke saath banao to Dr Cash/Bank, Cr Owner Equity entry banti hai.
+- Purani transactions (Phase 1 se pehle wali) ka journal nahi hai, is liye wo
+  accounting reports mein nahi ayengi — reports sirf journal lines se banti hain.
+- Har module mein Edit/Delete hai, delete par confirmation ata hai.

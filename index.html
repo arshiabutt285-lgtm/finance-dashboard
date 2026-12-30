@@ -94,10 +94,10 @@ const SUPABASE_URL = "https://afozzvfmrgmewypckxsz.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_H11r_8gmTyPx7fZL_CwIeA_i6KUQbzB";
 const CONFIGURED = !SUPABASE_URL.includes("PASTE_") && !SUPABASE_ANON_KEY.includes("PASTE_");
 const sb = CONFIGURED && window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY,
-  {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storageKey:"finance-dashboard-auth"}}) : null;
+  {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storage:window.localStorage,storageKey:"finance-dashboard-auth"}}) : null;
 let user=null;
 const cloud=()=>!!(sb&&user);
-function emptyDb(){return{currency:"PKR",accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[]}}
+function emptyDb(){return{currency:"PKR",accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[],chartAccounts:[],journalEntries:[]}}
 let db;
 if(CONFIGURED){db=emptyDb()}
 else{try{db=JSON.parse(localStorage.getItem(KEY))||emptyDb()}catch(e){db=emptyDb()}}
@@ -105,8 +105,8 @@ function save(){if(!cloud())localStorage.setItem(KEY,JSON.stringify(db))}
 
 /* ----- Cloud data layer (Supabase, owner-scoped by RLS) ----- */
 const MAP={
- transactions:{to:r=>({id:r.id,date:r.tx_date,desc:r.description,cat:r.category,type:r.tx_type,amount:+r.amount,account:r.account||""}),
-   from:t=>({tx_date:t.date,description:t.desc,category:t.cat,tx_type:t.type,amount:t.amount,account:t.account||""})},
+ transactions:{to:r=>({id:r.id,date:r.tx_date,desc:r.description,cat:r.category,type:r.tx_type,amount:+r.amount,account:r.account||"",accountId:r.account_id||null,journalId:r.journal_entry_id||null}),
+   from:t=>({tx_date:t.date,description:t.desc,category:t.cat,tx_type:t.type,amount:t.amount,account:t.account||"",account_id:t.accountId||null,journal_entry_id:t.journalId||null})},
  accounts:{to:r=>({id:r.id,name:r.name,type:r.type,balance:+r.balance}),
    from:a=>({name:a.name,type:a.type,balance:a.balance})},
  invoices:{to:r=>({id:r.id,client:r.client,amount:+r.amount,due:r.due_date,status:r.status}),
@@ -124,6 +124,26 @@ async function cloudUpdate(table,id,patch){
   const{error}=await sb.from(table).update(patch).eq("id",id);if(error)throw error}
 async function cloudDelete(table,id){
   const{error}=await sb.from(table).delete().eq("id",id);if(error)throw error}
+const STANDARD_CHART=[
+ ["1000","Cash","Asset","Debit"],["1010","Bank","Asset","Debit"],
+ ["1200","Accounts Receivable","Asset","Debit"],["2000","Accounts Payable","Liability","Credit"],
+ ["3000","Owner Equity","Equity","Credit"],["4000","Sales Revenue","Income","Credit"],
+ ["4100","Service Revenue","Income","Credit"],["5000","Rent","Expense","Debit"],
+ ["5100","Utilities","Expense","Debit"],["5200","Salaries","Expense","Debit"],
+ ["5300","Software","Expense","Debit"],["5400","Marketing","Expense","Debit"],
+ ["5500","Food","Expense","Debit"],["5900","Other Expense","Expense","Debit"]];
+async function seedChartIfEmpty(){
+  if(db.chartAccounts.length) return;
+  if(cloud()){
+    const rows=STANDARD_CHART.map(([code,name,type,normal])=>({owner_id:user.id,code,name,account_type:type,normal_balance:normal}));
+    const{data,error}=await sb.from("chart_accounts").insert(rows).select();
+    if(error) throw error;
+    db.chartAccounts=(data||[]).map(r=>({id:r.id,code:r.code,name:r.name,type:r.account_type,normal:r.normal_balance}));
+  }else{
+    db.chartAccounts=STANDARD_CHART.map(([code,name,type,normal])=>({id:uid(),code,name,type,normal}));
+    save();
+  }
+}
 async function loadCloud(){
   const tables=Object.keys(MAP);
   const results=await Promise.all(tables.map(t=>sb.from(t).select("*").order("created_at",{ascending:false})));
@@ -132,8 +152,19 @@ async function loadCloud(){
   let currency=db.currency||"PKR";
   const{data:prof}=await sb.from("profiles").select("currency").eq("id",user.id).maybeSingle();
   if(prof&&prof.currency)currency=prof.currency;
+  const[chartRes,entryRes,lineRes]=await Promise.all([
+    sb.from("chart_accounts").select("*").order("code"),
+    sb.from("journal_entries").select("*").order("entry_date",{ascending:false}),
+    sb.from("journal_lines").select("*")]);
+  const accountingMissing=!!(chartRes.error||entryRes.error||lineRes.error);
+  if(accountingMissing)console.warn("Accounting tables missing — run supabase-schema-v2.sql");
+  const linesBy={};(lineRes.data||[]).forEach(l=>{(linesBy[l.entry_id]=linesBy[l.entry_id]||[]).push({id:l.id,accountId:l.account_id,debit:+l.debit,credit:+l.credit})});
   db={currency,accounts:by.accounts,transactions:by.transactions,invoices:by.invoices,
-      bills:by.bills,budgets:by.budgets,employees:by.payroll};
+      bills:by.bills,budgets:by.budgets,employees:by.payroll,
+      chartAccounts:(chartRes.data||[]).map(r=>({id:r.id,code:r.code,name:r.name,type:r.account_type,normal:r.normal_balance})),
+      journalEntries:accountingMissing?[]:(entryRes.data||[]).map(r=>({id:r.id,date:r.entry_date,memo:r.memo,source:r.source,lines:linesBy[r.id]||[]}))};
+  if(accountingMissing){setTimeout(()=>toast("Run supabase-schema-v2.sql in Supabase SQL Editor to enable accounting",true),600);return}
+  await seedChartIfEmpty();
 }
 /* Insert helper: cloud writes first (real id), local mode just adds. Throws on DB error. */
 async function addRow(table,obj,listKey,front){
@@ -143,13 +174,114 @@ async function addRow(table,obj,listKey,front){
 async function addTxRow(tx){return addRow("transactions",tx,"transactions",true)}
 function fail(e){toast("Save failed: "+(e.message||e),true)}
 
+
+/* ----- Accounting core (Phase 1): Chart, Journal, Ledger, Reports ----- */
+const chartById=id=>db.chartAccounts.find(a=>a.id===id);
+const chartByName=n=>db.chartAccounts.find(a=>a.name===n);
+function categoryAccount(cat,type){
+  const map={Utilities:"Utilities",Rent:"Rent",Food:"Food",Software:"Software",Marketing:"Marketing",
+    Salary:"Salaries",Payroll:"Salaries",Sales:"Sales Revenue",Services:"Service Revenue",Income:"Sales Revenue"};
+  return chartByName(map[cat]||(type==="income"?"Sales Revenue":"Other Expense"))||db.chartAccounts[0];
+}
+function validateJournal(lines){
+  const td=sum(lines,l=>+l.debit||0), tc=sum(lines,l=>+l.credit||0);
+  if(lines.length<2) return "Journal needs at least 2 lines";
+  if(lines.some(l=>!l.accountId)) return "Every line needs an account";
+  if(lines.some(l=>((+l.debit||0)>0&&(+l.credit||0)>0)||((+l.debit||0)===0&&(+l.credit||0)===0)))
+    return "Each line must have either a debit or a credit, not both/neither";
+  if(Math.round(td*100)!==Math.round(tc*100)) return "Total debit must equal total credit";
+  if(td<=0) return "Journal total must be greater than zero";
+  return null;
+}
+async function createJournal(date,memo,lines,source){
+  const err=validateJournal(lines); if(err) throw new Error(err);
+  const clean=lines.map(l=>({accountId:l.accountId,debit:+l.debit||0,credit:+l.credit||0}));
+  if(cloud()){
+    const{data:entry,error}=await sb.from("journal_entries")
+      .insert({owner_id:user.id,entry_date:date,memo,source:source||"manual"}).select().single();
+    if(error)throw error;
+    const{data:savedLines,error:lineErr}=await sb.from("journal_lines")
+      .insert(clean.map(l=>({owner_id:user.id,entry_id:entry.id,account_id:l.accountId,debit:l.debit,credit:l.credit}))).select();
+    if(lineErr){await sb.from("journal_entries").delete().eq("id",entry.id);throw lineErr}
+    const je={id:entry.id,date:entry.entry_date,memo:entry.memo,source:entry.source,
+      lines:(savedLines||[]).map(l=>({id:l.id,accountId:l.account_id,debit:+l.debit,credit:+l.credit}))};
+    db.journalEntries.unshift(je); return je;
+  }
+  const je={id:uid(),date,memo,source:source||"manual",lines:clean.map(l=>({id:uid(),...l}))};
+  db.journalEntries.unshift(je); save(); return je;
+}
+async function deleteJournal(id){
+  if(cloud()){const{error}=await sb.from("journal_entries").delete().eq("id",id);if(error)throw error}
+  db.journalEntries=db.journalEntries.filter(j=>j.id!==id); save();
+}
+/* Balanced journal for a simple income/expense transaction */
+async function journalForTx(tx){
+  await seedChartIfEmpty();
+  const cash=chartByName("Cash"), acct=categoryAccount(tx.cat,tx.type);
+  if(!cash||!acct) throw new Error("Chart of Accounts is empty");
+  const lines=tx.type==="expense"
+    ? [{accountId:acct.id,debit:tx.amount,credit:0},{accountId:cash.id,debit:0,credit:tx.amount}]
+    : [{accountId:cash.id,debit:tx.amount,credit:0},{accountId:acct.id,debit:0,credit:tx.amount}];
+  return createJournal(tx.date,tx.desc,lines,"transaction");
+}
+/* Add transaction + its journal together; UI updates immediately from local state */
+async function addTxWithJournal(tx){
+  const je=await journalForTx(tx); tx.journalId=je.id;
+  try{ return await addTxRow(tx); }
+  catch(e){ await deleteJournal(je.id).catch(()=>{}); throw e; }
+}
+function accountTotals(){
+  const m={}; db.chartAccounts.forEach(a=>m[a.id]={account:a,debit:0,credit:0});
+  db.journalEntries.forEach(j=>j.lines.forEach(l=>{
+    if(!m[l.accountId]){const a=chartById(l.accountId); if(!a)return; m[l.accountId]={account:a,debit:0,credit:0}}
+    m[l.accountId].debit+=+l.debit||0; m[l.accountId].credit+=+l.credit||0;
+  }));
+  Object.values(m).forEach(x=>{x.balance=x.account.normal==="Debit"?x.debit-x.credit:x.credit-x.debit});
+  return m;
+}
+function profitLoss(){
+  const t=accountTotals();
+  const income=Object.values(t).filter(x=>x.account.type==="Income");
+  const expenses=Object.values(t).filter(x=>x.account.type==="Expense");
+  const totalIncome=sum(income,x=>x.balance), totalExpenses=sum(expenses,x=>x.balance);
+  return{income,expenses,totalIncome,totalExpenses,net:totalIncome-totalExpenses};
+}
+function balanceSheet(){
+  const t=accountTotals(), pl=profitLoss();
+  const pick=type=>Object.values(t).filter(x=>x.account.type===type);
+  const assets=pick("Asset"), liabilities=pick("Liability"), equity=pick("Equity");
+  const totalAssets=sum(assets,x=>x.balance), totalLiabilities=sum(liabilities,x=>x.balance),
+        totalEquity=sum(equity,x=>x.balance), retained=pl.net;
+  return{assets,liabilities,equity,totalAssets,totalLiabilities,totalEquity,retained,
+    totalLiabEquity:totalLiabilities+totalEquity+retained,
+    balanced:Math.round(totalAssets*100)===Math.round((totalLiabilities+totalEquity+retained)*100)};
+}
+function trialBalance(){
+  const rows=Object.values(accountTotals()).sort((a,b)=>a.account.code.localeCompare(b.account.code));
+  const totalDebit=sum(rows,x=>x.debit), totalCredit=sum(rows,x=>x.credit);
+  return{rows,totalDebit,totalCredit,balanced:Math.round(totalDebit*100)===Math.round(totalCredit*100)};
+}
+function cashFlow(){
+  const cashIds=new Set(db.chartAccounts.filter(a=>a.name==="Cash"||a.name==="Bank").map(a=>a.id));
+  let inflow=0,outflow=0;
+  db.journalEntries.forEach(j=>j.lines.forEach(l=>{
+    if(cashIds.has(l.accountId)){inflow+=+l.debit||0; outflow+=+l.credit||0}}));
+  return{inflow,outflow,net:inflow-outflow};
+}
+function ledgerBalance(){ /* Cash + Bank from ledger — moves with every entry */
+  const t=accountTotals();
+  return sum(db.chartAccounts.filter(a=>a.name==="Cash"||a.name==="Bank"),
+    a=>t[a.id]?t[a.id].balance:0);
+}
+
 /* ----- Auth ----- */
 function authClick(){if(!sb)return toast("Supabase not configured yet — see README",true);
-  if(user){sb.auth.signOut().then(()=>refreshAuth())}else $("authModal").classList.add("open")}
+  if(user){sb.auth.signOut().then(()=>handleSession(null))}else{$("authModal").classList.add("open");setTimeout(()=>$("authEmail").focus(),50)}}
 function closeAuth(){$("authModal").classList.remove("open")}
-async function doLogin(){const{error}=await sb.auth.signInWithPassword(
+async function doLogin(){const{data,error}=await sb.auth.signInWithPassword(
   {email:$("authEmail").value.trim(),password:$("authPass").value});
-  if(error)return toast(error.message,true);closeAuth();await refreshAuth();toast("Welcome back")}
+  if(error)return toast(error.message,true);closeAuth();
+  await handleSession(data?data.session:null);toast("Welcome back")}
 async function doRegister(){const{error}=await sb.auth.signUp(
   {email:$("authEmail").value.trim(),password:$("authPass").value});
   if(error)return toast(error.message,true);
@@ -158,19 +290,24 @@ async function doForgot(){const email=$("authEmail").value.trim();
   if(!email)return toast("Enter your email first",true);
   const{error}=await sb.auth.resetPasswordForEmail(email);
   toast(error?error.message:"Password reset email sent",!!error)}
-let refreshingAuth=false;
+let refreshingAuth=false, pendingSession=undefined;
+async function handleSession(session){
+  if(refreshingAuth){pendingSession=session;return}
+  refreshingAuth=true;
+  try{
+    user=session&&session.user?session.user:null;
+    if(user){try{await loadCloud()}catch(e){toast("Data load failed: "+e.message,true)}}
+    else{db=emptyDb(); if(!CONFIGURED){try{db=JSON.parse(localStorage.getItem(KEY))||emptyDb()}catch(e){db=emptyDb()}
+      db.chartAccounts=db.chartAccounts||[]; db.journalEntries=db.journalEntries||[]; await seedChartIfEmpty()}}
+  }finally{refreshingAuth=false}
+  if(user)closeAuth();
+  updateChrome();render();
+  if(pendingSession!==undefined){const next=pendingSession;pendingSession=undefined;handleSession(next)}
+}
 async function refreshAuth(){
   if(!sb){updateChrome();render();return}
-  if(refreshingAuth)return;refreshingAuth=true;
-  try{
-    const{data:sd}=await sb.auth.getSession();
-    let su=sd&&sd.session?sd.session.user:null;
-    if(su){const{data}=await sb.auth.getUser();if(data&&data.user)su=data.user}
-    user=su||null;
-    if(user){try{await loadCloud()}catch(e){toast("Data load failed: "+e.message,true)}}
-    else db=emptyDb();
-  }finally{refreshingAuth=false}
-  updateChrome();render();
+  const{data}=await sb.auth.getSession();
+  await handleSession(data?data.session:null);
 }
 function updateChrome(){
   const logged=!!user;
@@ -195,7 +332,7 @@ const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&g
 const sum=(arr,f)=>arr.reduce((a,x)=>a+f(x),0);
 function totals(){const inc=sum(db.transactions.filter(t=>t.type==="income"),t=>t.amount);
 const exp=sum(db.transactions.filter(t=>t.type==="expense"),t=>t.amount);
-return{balance:sum(db.accounts,a=>a.balance),inc,exp,profit:inc-exp,
+return{balance:ledgerBalance(),inc,exp,profit:inc-exp,
 pendingInv:sum(db.invoices.filter(i=>i.status==="pending"),i=>i.amount),
 overdueBills:sum(db.bills.filter(b=>b.status==="overdue"),b=>b.amount)}}
 
@@ -245,6 +382,8 @@ function cashflowChart(){
   <text x="130" y="18" fill="#fb7185" font-size="13">■ Expenses</text></svg>`;
 }
 function donutChart(){
+  if(!db.transactions.some(t=>t.type==="expense"))
+    return'<p class="muted">No expenses yet — add an entry and the chart will appear here.</p>';
   const by={};db.transactions.filter(t=>t.type==="expense").forEach(t=>by[t.cat]=(by[t.cat]||0)+t.amount);
   const entries=Object.entries(by).sort((a,b)=>b[1]-a[1]);
   const total=Math.max(1,sum(entries,e=>e[1]));
@@ -262,23 +401,31 @@ function donutChart(){
   <div style="flex:1;min-width:150px">${legend}</div></div>`;
 }
 /* ---------- Views ---------- */
-const MODULES=[["overview","▦","Overview"],["transactions","⇄","Transactions"],["accounts","🏦","Accounts"],
+const MODULES=[["overview","▦","Overview"],["chart","🗂","Chart of Accounts"],["journal","📒","Journal"],
+["ledger","📚","General Ledger"],["transactions","⇄","Transactions"],["accounts","🏦","Accounts"],
 ["invoices","🧾","Invoices"],["bills","💡","Bills & Expenses"],["budgets","🎯","Budgets"],
 ["reports","📊","Reports"],["tax","🧮","Tax"],["payroll","👥","Payroll"],["settings","⚙","Settings"]];
 let view="overview";
 function kpi(icon,label,val,cls,trend){return`<div class="card"><h3>${icon} ${label}</h3>
 <div class="big ${cls||""}">${val}</div><p class="muted" style="margin-top:6px">${trend||""}</p></div>`}
+function accountSnapshot(selId){
+  const sel=selId?$(selId):null;
+  const a=sel&&sel.value?db.accounts.find(x=>x.id===sel.value):null;
+  return a?{account:a.name,accountId:a.id}:{account:"Cash",accountId:null};
+}
+function accountOptions(selId){return`<select id="${selId}"><option value="">Cash</option>
+  ${db.accounts.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join("")}</select>`}
 function txTable(list){return`<table><tr><th>Date</th><th>Description</th><th>Category</th><th>Account</th><th>Amount</th><th></th></tr>
 ${list.map(t=>`<tr><td>${t.date}</td><td>${esc(t.desc)}</td><td>${esc(t.cat)}</td><td>${esc(t.account||"-")}</td>
 <td class="${t.type==="income"?"up":"down"}"><b>${t.type==="income"?"+":"−"}${fmt(t.amount)}</b></td>
-<td><button class="btn ghost small" onclick="delTx('${t.id}')">Delete</button></td></tr>`).join("")||'<tr><td colspan="6" class="muted">No transactions</td></tr>'}</table>`}
+<td><div class="row"><button class="btn ghost small" onclick="editTx('${t.id}')">Edit</button><button class="btn ghost small" onclick="delTx('${t.id}')">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="6" class="muted">No transactions</td></tr>'}</table>`}
 function render(){
   $("sideNav").innerHTML=MODULES.map(([v,ic,l])=>
    `<button class="sidebtn ${view===v?"active":""}" onclick="go('${v}')"><span>${ic}</span><span class="lbl">${l}</span></button>`).join("");
   const T=totals();
   $("topCurrency").textContent=db.currency;
   $("bellBadge").textContent=db.bills.filter(b=>b.status!=="paid").length+db.invoices.filter(i=>i.status==="overdue").length;
-  const V={overview:viewOverview,transactions:viewTx,accounts:viewAccounts,invoices:viewInvoices,
+  const V={overview:viewOverview,chart:viewChart,journal:viewJournal,ledger:viewLedger,transactions:viewTx,accounts:viewAccounts,invoices:viewInvoices,
    bills:viewBills,budgets:viewBudgets,reports:viewReports,tax:viewTax,payroll:viewPayroll,settings:viewSettings};
   $("view").innerHTML=V[view](T);
   if(view==="tax")calcTax();
@@ -290,7 +437,7 @@ function viewOverview(T){
   <div class="panel agent" style="margin:0 0 16px"><h2>🤖 Agent Entry</h2>
   <p class="muted" style="margin-bottom:12px">Type naturally — Roman Urdu or English. The agent detects amount, income/expense and category, then adds the entry.</p>
   <div class="row"><input id="agentText" style="flex:1;min-width:260px" placeholder='e.g. bijli ka bill 8000  ·  client ne 500 dollar bheje'>
-  <button class="btn" onclick="runAgent()">Add with Agent</button></div><div id="agentSteps"></div></div>
+  ${accountOptions("agentAccount")}<button class="btn" onclick="runAgent()">Add with Agent</button></div><div id="agentSteps"></div></div>
   <div class="grid">
   ${kpi("💰","Total Balance",fmt(T.balance),"gold","▲ across "+db.accounts.length+" accounts")}
   ${kpi("📈","Income",fmt(T.inc),"up","▲ all recorded income")}
@@ -311,10 +458,12 @@ async function runAgent(){
   const text=$("agentText").value.trim();if(!text)return toast("Type an entry first");
   const p=parseAgent(text);
   if(!p||!p.amount){$("agentSteps").innerHTML="✕ Amount samajh nahi aya — number likho, jese: bijli ka bill 8000";return}
-  try{await addTxRow({id:uid(),date:today(),desc:p.desc,cat:p.cat,type:p.type,amount:p.amount,account:db.accounts[0]?db.accounts[0].name:"Cash"})}
+  const snap=accountSnapshot("agentAccount");
+  try{await addTxWithJournal({id:uid(),date:today(),desc:p.desc,cat:p.cat,type:p.type,amount:p.amount,...snap})}
   catch(e){$("agentSteps").innerHTML="✕ Save failed: "+esc(e.message||e);return}
-  $("agentSteps").innerHTML=`✓ Amount detected: <b>${fmt(p.amount)}</b><br>✓ Type: <b>${p.type}</b> · Category: <b>${p.cat}</b><br>✓ Entry added — totals updated everywhere.`;
-  setTimeout(render,900);
+  render(); /* totals update immediately from local state, no refetch wait */
+  $("agentSteps").innerHTML=`✓ Amount detected: <b>${fmt(p.amount)}</b><br>✓ Type: <b>${p.type}</b> · Category: <b>${p.cat}</b><br>✓ Entry + balanced journal added — totals updated.`;
+  toast("Entry added");
 }
 function viewTx(){
   const cats=[...new Set(db.transactions.map(t=>t.cat))];
@@ -324,6 +473,7 @@ function viewTx(){
   <input id="txAmount" type="number" placeholder="Amount" style="width:140px">
   <select id="txType"><option value="expense">Expense</option><option value="income">Income</option></select>
   <input id="txCat" placeholder="Category" style="width:150px">
+  <input id="txDate" type="date" value="${today()}">${accountOptions("txAccount")}
   <button class="btn" onclick="addTx()">Add</button></div></div>
   <div class="panel"><div class="row" style="margin-bottom:12px">
   <input id="txSearch" placeholder="Search..." oninput="filterTx()" style="flex:1">
@@ -337,23 +487,74 @@ function filterTx(){const q=($("txSearch").value||"").toLowerCase(),ty=$("txType
    .sort((a,b)=>b.date.localeCompare(a.date)))}
 async function addTx(){const d=$("txDesc").value.trim(),a=parseFloat($("txAmount").value);
   if(!d||!a)return toast("Description and amount needed");
-  try{await addTxRow({id:uid(),date:today(),desc:d,cat:$("txCat").value.trim()||"General",
-  type:$("txType").value,amount:a,account:db.accounts[0]?db.accounts[0].name:"Cash"})}
+  if(!$("txDate").value)return toast("Date is required");
+  try{await addTxWithJournal({id:uid(),date:$("txDate").value,desc:d,cat:$("txCat").value.trim()||"General",
+  type:$("txType").value,amount:a,...accountSnapshot("txAccount")})}
   catch(e){return fail(e)}
   render();toast("Transaction added")}
 async function delTx(id){
-  try{if(cloud())await cloudDelete("transactions",id)}catch(e){return fail(e)}
-  db.transactions=db.transactions.filter(t=>t.id!==id);save();render()}
+  if(!confirm("Delete this transaction and its journal entry?"))return;
+  const t=db.transactions.find(x=>x.id===id);
+  try{
+    if(cloud())await cloudDelete("transactions",id);
+    if(t&&t.journalId)await deleteJournal(t.journalId);
+  }catch(e){return fail(e)}
+  db.transactions=db.transactions.filter(x=>x.id!==id);save();render();toast("Transaction deleted")}
+async function editTx(id){
+  const t=db.transactions.find(x=>x.id===id);if(!t)return;
+  const desc=prompt("Description",t.desc);if(desc===null)return;
+  const amount=parseFloat(prompt("Amount",t.amount));if(!amount||amount<=0)return toast("Valid amount needed");
+  const cat=prompt("Category",t.cat);if(cat===null)return;
+  const type=prompt("Type: income or expense",t.type);if(!["income","expense"].includes(type))return toast("Type must be income or expense");
+  const date=prompt("Date (YYYY-MM-DD)",t.date);if(!/^\d{4}-\d{2}-\d{2}$/.test(date||""))return toast("Valid date needed (YYYY-MM-DD)");
+  const old={...t};
+  try{
+    if(t.journalId)await deleteJournal(t.journalId);
+    Object.assign(t,{desc:desc.trim()||t.desc,amount,cat:cat.trim()||"General",type,date});
+    const je=await journalForTx(t); t.journalId=je.id;
+    if(cloud())await cloudUpdate("transactions",id,MAP.transactions.from(t));
+  }catch(e){Object.assign(t,old);return fail(e)}
+  save();render();toast("Transaction updated")}
 function viewAccounts(){return`<h2 style="margin-bottom:16px">Accounts</h2>
   <div class="grid">${db.accounts.map(a=>`<div class="card"><h3>${a.type==="Bank"?"🏦":a.type==="Cash"?"💵":a.type==="Card"?"💳":"📱"} ${esc(a.name)}</h3>
-  <div class="big ${a.balance<0?"down":""}">${fmt(a.balance)}</div><p class="muted">${a.type} account</p></div>`).join("")}</div>
+  <div class="big ${a.balance<0?"down":""}">${fmt(a.balance)}</div><p class="muted">${a.type} account</p>
+  <div class="row" style="margin-top:12px"><button class="btn ghost small" onclick="editAccount('${a.id}')">Edit</button>
+  <button class="btn ghost small" onclick="delAccount('${a.id}')">Delete</button></div></div>`).join("")||'<p class="muted">No accounts yet</p>'}</div>
+  <p class="muted" style="margin-top:10px">Ledger Cash + Bank balance: <b>${fmt(ledgerBalance())}</b> — this moves with every journal entry and is the Overview Total Balance.</p>
   <div class="panel"><h2>Add account</h2><div class="row">
   <input id="acName" placeholder="Account name"><select id="acType"><option>Bank</option><option>Cash</option><option>Card</option><option>Wallet</option></select>
   <input id="acBal" type="number" placeholder="Opening balance"><button class="btn" onclick="addAccount()">Add account</button></div></div>`}
 async function addAccount(){const n=$("acName").value.trim();if(!n)return toast("Name needed");
-  try{await addRow("accounts",{id:uid(),name:n,type:$("acType").value,balance:parseFloat($("acBal").value)||0},"accounts",false)}
-  catch(e){return fail(e)}
+  const bal=parseFloat($("acBal").value)||0;
+  try{
+    await addRow("accounts",{id:uid(),name:n,type:$("acType").value,balance:bal},"accounts",false);
+    if(bal!==0){await seedChartIfEmpty();
+      const cash=chartByName($("acType").value==="Bank"?"Bank":"Cash"),eq=chartByName("Owner Equity");
+      const lines=bal>0?[{accountId:cash.id,debit:bal,credit:0},{accountId:eq.id,debit:0,credit:bal}]
+                       :[{accountId:eq.id,debit:-bal,credit:0},{accountId:cash.id,debit:0,credit:-bal}];
+      await createJournal(today(),"Opening balance — "+n,lines,"opening");}
+  }catch(e){return fail(e)}
   render();toast("Account added")}
+async function editAccount(id){const a=db.accounts.find(x=>x.id===id);if(!a)return;
+  const name=prompt("Account name",a.name);if(name===null||!name.trim())return;
+  const type=prompt("Type: Bank, Cash, Card or Wallet",a.type);
+  if(!["Bank","Cash","Card","Wallet"].includes(type))return toast("Invalid account type");
+  const bal=parseFloat(prompt("Balance",a.balance));if(isNaN(bal))return toast("Valid balance needed");
+  const diff=bal-a.balance;
+  try{
+    if(cloud())await cloudUpdate("accounts",id,{name:name.trim(),type,balance:bal});
+    a.name=name.trim();a.type=type;a.balance=bal;
+    if(diff!==0){await seedChartIfEmpty();
+      const cash=chartByName(type==="Bank"?"Bank":"Cash"),eq=chartByName("Owner Equity");
+      const lines=diff>0?[{accountId:cash.id,debit:diff,credit:0},{accountId:eq.id,debit:0,credit:diff}]
+                        :[{accountId:eq.id,debit:-diff,credit:0},{accountId:cash.id,debit:0,credit:-diff}];
+      await createJournal(today(),"Balance adjustment — "+a.name,lines,"adjustment");}
+  }catch(e){return fail(e)}
+  save();render();toast("Account updated — old transactions keep their original account name")}
+async function delAccount(id){
+  if(!confirm("Delete this account? Old transactions keep their original account name."))return;
+  try{if(cloud())await cloudDelete("accounts",id)}catch(e){return fail(e)}
+  db.accounts=db.accounts.filter(a=>a.id!==id);save();render();toast("Account deleted")}
 function viewInvoices(){return`<h2 style="margin-bottom:16px">Invoices</h2>
   <div class="panel" style="margin-top:0"><h2>Create invoice</h2><div class="row">
   <input id="invClient" placeholder="Client name"><input id="invAmount" type="number" placeholder="Amount">
@@ -362,20 +563,36 @@ function viewInvoices(){return`<h2 style="margin-bottom:16px">Invoices</h2>
   ${db.invoices.map(i=>`<tr><td>${esc(i.client)}</td><td><b>${fmt(i.amount)}</b></td><td>${i.due}</td>
   <td><span class="badge ${i.status}">${i.status}</span></td><td><div class="row">
   ${i.status!=="paid"?`<button class="btn small" onclick="payInvoice('${i.id}')">Mark paid</button>
-  <button class="btn ghost small" onclick="remind('${i.id}')">Copy reminder</button>`:""}</div></td></tr>`).join("")}
+  <button class="btn ghost small" onclick="remind('${i.id}')">Copy reminder</button>`:""}
+  <button class="btn ghost small" onclick="editInvoice('${i.id}')">Edit</button>
+  <button class="btn ghost small" onclick="delInvoice('${i.id}')">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="5" class="muted">No invoices yet</td></tr>'}
   </table></div>`}
 async function addInvoice(){const c=$("invClient").value.trim(),a=parseFloat($("invAmount").value);
   if(!c||!a)return toast("Client and amount needed");
-  try{await addRow("invoices",{id:uid(),client:c,amount:a,due:$("invDue").value||today(),status:"pending"},"invoices",true)}
+  if(!$("invDue").value)return toast("Due date is required — pick a date");
+  try{await addRow("invoices",{id:uid(),client:c,amount:a,due:$("invDue").value,status:"pending"},"invoices",true)}
   catch(e){return fail(e)}
   render();toast("Invoice created")}
 async function payInvoice(id){const i=db.invoices.find(x=>x.id===id);const prev=i.status;
   try{
     if(cloud())await cloudUpdate("invoices",id,{status:"paid"});
     i.status="paid";
-    await addTxRow({id:uid(),date:today(),desc:"Invoice paid — "+i.client,cat:"Sales",type:"income",amount:i.amount,account:db.accounts[0]?db.accounts[0].name:"Cash"});
+    await addTxWithJournal({id:uid(),date:today(),desc:"Invoice paid — "+i.client,cat:"Sales",type:"income",amount:i.amount,account:"Cash",accountId:null});
   }catch(e){i.status=prev;if(cloud())cloudUpdate("invoices",id,{status:prev}).catch(()=>{});return fail(e)}
   save();render();toast("Invoice paid, income added")}
+async function editInvoice(id){const i=db.invoices.find(x=>x.id===id);if(!i)return;
+  const client=prompt("Client name",i.client);if(client===null||!client.trim())return;
+  const amount=parseFloat(prompt("Amount",i.amount));if(!amount||amount<=0)return toast("Valid amount needed");
+  const due=prompt("Due date (YYYY-MM-DD)",i.due);if(!/^\d{4}-\d{2}-\d{2}$/.test(due||""))return toast("Valid due date needed");
+  const status=prompt("Status: pending, paid or overdue",i.status);
+  if(!["pending","paid","overdue"].includes(status))return toast("Invalid status");
+  try{if(cloud())await cloudUpdate("invoices",id,{client:client.trim(),amount,due_date:due,status});
+    Object.assign(i,{client:client.trim(),amount,due,status})}catch(e){return fail(e)}
+  save();render();toast("Invoice updated")}
+async function delInvoice(id){
+  if(!confirm("Delete this invoice?"))return;
+  try{if(cloud())await cloudDelete("invoices",id)}catch(e){return fail(e)}
+  db.invoices=db.invoices.filter(i=>i.id!==id);save();render();toast("Invoice deleted")}
 function remind(id){const i=db.invoices.find(x=>x.id===id);
   const msg=`Assalam-o-Alaikum ${i.client}, friendly reminder: invoice of ${fmt(i.amount)} was due on ${i.due}. Please let us know when payment is sent. Thank you!`;
   navigator.clipboard&&navigator.clipboard.writeText(msg);toast("Reminder draft copied")}
@@ -386,11 +603,14 @@ function viewBills(){return`<h2 style="margin-bottom:16px">Bills & Expenses</h2>
   <div class="panel"><table><tr><th>Bill</th><th>Amount</th><th>Due</th><th>Status</th><th></th></tr>
   ${db.bills.map(b=>`<tr><td>${esc(b.name)}</td><td><b>${fmt(b.amount)}</b></td><td>${b.due}</td>
   <td><span class="badge ${b.status}">${b.status}</span></td>
-  <td>${b.status!=="paid"?`<button class="btn small" onclick="payBill('${b.id}')">Mark paid</button>`:""}</td></tr>`).join("")}
+  <td><div class="row">${b.status!=="paid"?`<button class="btn small" onclick="payBill('${b.id}')">Mark paid</button>`:""}
+  <button class="btn ghost small" onclick="editBill('${b.id}')">Edit</button>
+  <button class="btn ghost small" onclick="delBill('${b.id}')">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="5" class="muted">No bills yet</td></tr>'}
   </table></div>`}
 async function addBill(){const n=$("billName").value.trim(),a=parseFloat($("billAmount").value);
   if(!n||!a)return toast("Name and amount needed");
-  const due=$("billDue").value||today();
+  if(!$("billDue").value)return toast("Due date is required — pick a date");
+  const due=$("billDue").value;
   try{await addRow("bills",{id:uid(),name:n,amount:a,due,status:due<today()?"overdue":"pending"},"bills",true)}
   catch(e){return fail(e)}
   render();toast("Bill added")}
@@ -398,29 +618,228 @@ async function payBill(id){const b=db.bills.find(x=>x.id===id);const prev=b.stat
   try{
     if(cloud())await cloudUpdate("bills",id,{status:"paid"});
     b.status="paid";
-    await addTxRow({id:uid(),date:today(),desc:"Bill paid — "+b.name,cat:"Utilities",type:"expense",amount:b.amount,account:db.accounts[0]?db.accounts[0].name:"Cash"});
+    await addTxWithJournal({id:uid(),date:today(),desc:"Bill paid — "+b.name,cat:"Utilities",type:"expense",amount:b.amount,account:"Cash",accountId:null});
   }catch(e){b.status=prev;if(cloud())cloudUpdate("bills",id,{status:prev}).catch(()=>{});return fail(e)}
   save();render();toast("Bill paid, expense added")}
+async function editBill(id){const b=db.bills.find(x=>x.id===id);if(!b)return;
+  const name=prompt("Bill name",b.name);if(name===null||!name.trim())return;
+  const amount=parseFloat(prompt("Amount",b.amount));if(!amount||amount<=0)return toast("Valid amount needed");
+  const due=prompt("Due date (YYYY-MM-DD)",b.due);if(!/^\d{4}-\d{2}-\d{2}$/.test(due||""))return toast("Valid due date needed");
+  const status=prompt("Status: pending, paid or overdue",b.status);
+  if(!["pending","paid","overdue"].includes(status))return toast("Invalid status");
+  try{if(cloud())await cloudUpdate("bills",id,{name:name.trim(),amount,due_date:due,status});
+    Object.assign(b,{name:name.trim(),amount,due,status})}catch(e){return fail(e)}
+  save();render();toast("Bill updated")}
+async function delBill(id){
+  if(!confirm("Delete this bill?"))return;
+  try{if(cloud())await cloudDelete("bills",id)}catch(e){return fail(e)}
+  db.bills=db.bills.filter(b=>b.id!==id);save();render();toast("Bill deleted")}
 function viewBudgets(){
   const spent=c=>sum(db.transactions.filter(t=>t.type==="expense"&&t.cat===c),t=>t.amount);
   return`<h2 style="margin-bottom:16px">Budgets</h2>
   <div class="panel" style="margin-top:0"><h2>Add budget</h2><div class="row">
   <input id="budCat" placeholder="Category"><input id="budLimit" type="number" placeholder="Monthly limit">
   <button class="btn" onclick="addBudget()">Add budget</button></div></div>
-  <div class="panel">${db.budgets.map(b=>{const s=spent(b.cat),pct=Math.min(100,Math.round(s/b.limit*100));
-   return`<div class="row" style="justify-content:space-between"><b>${esc(b.cat)}</b>
-   <span class="muted">${fmt(s)} of ${fmt(b.limit)} · ${pct}% used</span></div>
-   <div class="bar"><i style="width:${pct}%;${pct>90?"background:#fb7185":""}"></i></div>`}).join("")||'<p class="muted">No budgets yet</p>'}</div>`}
+  <div class="panel">${db.budgets.map(b=>{const s=spent(b.cat),pct=b.limit?Math.round(s/b.limit*100):0,barPct=Math.min(100,pct);
+   return`<div class="row" style="justify-content:space-between"><span><b>${esc(b.cat)}</b>
+   <button class="btn ghost small" onclick="editBudget('${b.id}')">Edit</button>
+   <button class="btn ghost small" onclick="delBudget('${b.id}')">Delete</button></span>
+   <span class="${pct>100?"down":"muted"}">${fmt(s)} of ${fmt(b.limit)} · ${pct}% used${pct>100?" — over budget":""}</span></div>
+   <div class="bar"><i style="width:${barPct}%;${pct>90?"background:#fb7185":""}"></i></div>`}).join("")||'<p class="muted">No budgets yet</p>'}</div>`}
 async function addBudget(){const c=$("budCat").value.trim(),l=parseFloat($("budLimit").value);
   if(!c||!l)return toast("Category and limit needed");
   try{await addRow("budgets",{id:uid(),cat:c,limit:l},"budgets",false)}catch(e){return fail(e)}
   render();toast("Budget added")}
+async function editBudget(id){const b=db.budgets.find(x=>x.id===id);if(!b)return;
+  const cat=prompt("Category",b.cat);if(cat===null||!cat.trim())return;
+  const limit=parseFloat(prompt("Monthly limit",b.limit));if(!limit||limit<=0)return toast("Valid limit needed");
+  try{if(cloud())await cloudUpdate("budgets",id,{category:cat.trim(),limit_amount:limit});
+    b.cat=cat.trim();b.limit=limit}catch(e){return fail(e)}
+  save();render();toast("Budget updated")}
+async function delBudget(id){
+  if(!confirm("Delete this budget?"))return;
+  try{if(cloud())await cloudDelete("budgets",id)}catch(e){return fail(e)}
+  db.budgets=db.budgets.filter(b=>b.id!==id);save();render();toast("Budget deleted")}
+
+/* ---------- Phase 1 views: Chart / Journal / Ledger ---------- */
+function viewChart(){
+  const t=accountTotals();
+  const rows=[...db.chartAccounts].sort((a,b)=>a.code.localeCompare(b.code));
+  return`<h2 style="margin-bottom:16px">Chart of Accounts</h2>
+  <div class="panel" style="margin-top:0"><h2>Add account</h2><div class="row">
+  <input id="caCode" placeholder="Code e.g. 5600" style="width:130px">
+  <input id="caName" placeholder="Account name" style="flex:1;min-width:180px">
+  <select id="caType"><option>Asset</option><option>Liability</option><option>Equity</option><option>Income</option><option>Expense</option></select>
+  <select id="caNormal"><option>Debit</option><option>Credit</option></select>
+  <button class="btn" onclick="addChartAccount()">Add account</button></div>
+  <p class="muted" style="margin-top:10px">Standard chart is seeded automatically on first login. Balances below come from journal lines only.</p></div>
+  <div class="panel"><table><tr><th>Code</th><th>Account</th><th>Type</th><th>Normal balance</th><th>Balance</th><th></th></tr>
+  ${rows.map(a=>`<tr><td>${esc(a.code)}</td><td><b>${esc(a.name)}</b></td><td>${a.type}</td><td>${a.normal}</td>
+  <td><b>${fmt(t[a.id]?t[a.id].balance:0)}</b></td>
+  <td><div class="row"><button class="btn ghost small" onclick="editChartAccount('${a.id}')">Edit</button>
+  <button class="btn ghost small" onclick="delChartAccount('${a.id}')">Delete</button></div></td></tr>`).join("")
+  ||'<tr><td colspan="6" class="muted">No chart accounts yet — login to seed the standard chart.</td></tr>'}
+  </table></div>`;
+}
+async function addChartAccount(){
+  const code=$("caCode").value.trim(),name=$("caName").value.trim();
+  if(!code||!name)return toast("Code and name needed");
+  if(db.chartAccounts.some(a=>a.code===code))return toast("Code already exists");
+  const obj={id:uid(),code,name,type:$("caType").value,normal:$("caNormal").value};
+  try{
+    if(cloud()){const{data,error}=await sb.from("chart_accounts")
+      .insert({owner_id:user.id,code,name,account_type:obj.type,normal_balance:obj.normal}).select().single();
+      if(error)throw error; obj.id=data.id}
+    db.chartAccounts.push(obj);
+  }catch(e){return fail(e)}
+  save();render();toast("Chart account added")}
+async function editChartAccount(id){const a=chartById(id);if(!a)return;
+  const name=prompt("Account name",a.name);if(name===null||!name.trim())return;
+  const type=prompt("Type: Asset, Liability, Equity, Income or Expense",a.type);
+  if(!["Asset","Liability","Equity","Income","Expense"].includes(type))return toast("Invalid type");
+  const normal=prompt("Normal balance: Debit or Credit",a.normal);
+  if(!["Debit","Credit"].includes(normal))return toast("Invalid normal balance");
+  try{if(cloud())await cloudUpdate("chart_accounts",id,{name:name.trim(),account_type:type,normal_balance:normal});
+    Object.assign(a,{name:name.trim(),type,normal})}catch(e){return fail(e)}
+  save();render();toast("Chart account updated")}
+async function delChartAccount(id){
+  if(db.journalEntries.some(j=>j.lines.some(l=>l.accountId===id)))
+    return toast("Cannot delete — journal lines use this account",true);
+  if(!confirm("Delete this chart account?"))return;
+  try{if(cloud())await cloudDelete("chart_accounts",id)}catch(e){return fail(e)}
+  db.chartAccounts=db.chartAccounts.filter(a=>a.id!==id);save();render();toast("Chart account deleted")}
+let journalLineCount=2;
+function journalLineRow(i){
+  return`<div class="row" style="margin-bottom:8px">
+  <select id="jlAcc${i}" style="flex:1;min-width:200px">${db.chartAccounts.map(a=>
+    `<option value="${a.id}">${esc(a.code)} — ${esc(a.name)} (${a.type})</option>`).join("")}</select>
+  <input id="jlDebit${i}" type="number" placeholder="Debit" style="width:140px" oninput="journalTotals()">
+  <input id="jlCredit${i}" type="number" placeholder="Credit" style="width:140px" oninput="journalTotals()"></div>`;
+}
+function journalTotals(){
+  let td=0,tc=0;
+  for(let i=0;i<journalLineCount;i++){const d=$("jlDebit"+i),c=$("jlCredit"+i);
+    if(d)td+=parseFloat(d.value)||0; if(c)tc+=parseFloat(c.value)||0}
+  const el=$("journalTotals"); if(!el)return;
+  const ok=Math.round(td*100)===Math.round(tc*100)&&td>0;
+  el.innerHTML=`Total debit <b>${fmt(td)}</b> · Total credit <b>${fmt(tc)}</b> · `+
+    (ok?'<span class="up"><b>Balanced ✓</b></span>':'<span class="down"><b>Not balanced — debit must equal credit</b></span>');
+}
+function addJournalLine(){
+  const saved={date:$("jeDate").value,memo:$("jeMemo").value,lines:[]};
+  for(let i=0;i<journalLineCount;i++)saved.lines.push({a:$("jlAcc"+i).value,d:$("jlDebit"+i).value,c:$("jlCredit"+i).value});
+  journalLineCount++;render();
+  $("jeDate").value=saved.date;$("jeMemo").value=saved.memo;
+  saved.lines.forEach((l,i)=>{$("jlAcc"+i).value=l.a;$("jlDebit"+i).value=l.d;$("jlCredit"+i).value=l.c});
+  journalTotals()}
+function viewJournal(){
+  const entries=[...db.journalEntries].sort((a,b)=>b.date.localeCompare(a.date));
+  return`<h2 style="margin-bottom:16px">Journal — Double Entry</h2>
+  <div class="panel" style="margin-top:0"><h2>New journal entry</h2>
+  <div class="row" style="margin-bottom:12px"><input id="jeDate" type="date" value="${today()}">
+  <input id="jeMemo" placeholder="Memo / description" style="flex:1;min-width:220px"></div>
+  ${Array.from({length:journalLineCount},(_,i)=>journalLineRow(i)).join("")}
+  <p id="journalTotals" class="muted" style="margin:10px 0">Total debit <b>${fmt(0)}</b> · Total credit <b>${fmt(0)}</b></p>
+  <div class="row"><button class="btn ghost" onclick="addJournalLine()">+ Add line</button>
+  <button class="btn" onclick="submitJournal()">Post journal entry</button></div></div>
+  <div class="panel"><h2>Posted entries</h2>
+  ${entries.map(j=>{const td=sum(j.lines,l=>l.debit);
+    return`<div style="padding:12px 0;border-bottom:1px solid #173528">
+    <div class="row" style="justify-content:space-between"><b>${j.date} — ${esc(j.memo||"(no memo)")}</b>
+    <span><span class="badge pending">${esc(j.source||"manual")}</span> <b>${fmt(td)}</b>
+    <button class="btn ghost small" onclick="delJournalEntry('${j.id}')">Delete</button></span></div>
+    <table style="margin-top:8px"><tr><th>Account</th><th>Debit</th><th>Credit</th></tr>
+    ${j.lines.map(l=>{const a=chartById(l.accountId);
+      return`<tr><td>${a?esc(a.code)+" — "+esc(a.name):"(deleted account)"}</td>
+      <td>${l.debit?fmt(l.debit):"—"}</td><td>${l.credit?fmt(l.credit):"—"}</td></tr>`}).join("")}
+    </table></div>`}).join("")||'<p class="muted">No journal entries yet. Agent Entry and manual transactions post balanced entries here automatically.</p>'}
+  </div>`;
+}
+async function submitJournal(){
+  if(!$("jeDate").value)return toast("Date is required");
+  const lines=[];
+  for(let i=0;i<journalLineCount;i++){
+    lines.push({accountId:$("jlAcc"+i).value,debit:parseFloat($("jlDebit"+i).value)||0,
+      credit:parseFloat($("jlCredit"+i).value)||0})}
+  const err=validateJournal(lines);
+  if(err)return toast(err,true);
+  try{await createJournal($("jeDate").value,$("jeMemo").value.trim(),lines,"manual")}
+  catch(e){return fail(e)}
+  journalLineCount=2;render();toast("Journal entry posted — debit equals credit")}
+async function delJournalEntry(id){
+  if(!confirm("Delete this journal entry and all its lines?"))return;
+  try{await deleteJournal(id)}catch(e){return fail(e)}
+  render();toast("Journal entry deleted")}
+let ledgerAccountId="";
+function viewLedger(){
+  if(!ledgerAccountId||!chartById(ledgerAccountId))
+    ledgerAccountId=(chartByName("Cash")||db.chartAccounts[0]||{}).id||"";
+  const acct=chartById(ledgerAccountId);
+  const rows=[];
+  [...db.journalEntries].sort((a,b)=>a.date.localeCompare(b.date)).forEach(j=>
+    j.lines.filter(l=>l.accountId===ledgerAccountId).forEach(l=>rows.push({date:j.date,memo:j.memo,...l})));
+  let running=0;
+  const body=rows.map(r=>{
+    running+=acct&&acct.normal==="Debit"?(r.debit-r.credit):(r.credit-r.debit);
+    return`<tr><td>${r.date}</td><td>${esc(r.memo||"")}</td>
+    <td>${r.debit?fmt(r.debit):"—"}</td><td>${r.credit?fmt(r.credit):"—"}</td>
+    <td><b>${fmt(running)}</b></td></tr>`}).join("");
+  return`<h2 style="margin-bottom:16px">General Ledger</h2>
+  <div class="panel" style="margin-top:0"><div class="row">
+  <select onchange="ledgerAccountId=this.value;render()" style="flex:1;min-width:240px">
+  ${db.chartAccounts.map(a=>`<option value="${a.id}" ${a.id===ledgerAccountId?"selected":""}>
+    ${esc(a.code)} — ${esc(a.name)} (${a.type}, normal ${a.normal})</option>`).join("")}</select>
+  <span class="muted">Closing balance: <b>${fmt(running)}</b></span></div></div>
+  <div class="panel"><table><tr><th>Date</th><th>Memo</th><th>Debit</th><th>Credit</th><th>Running balance</th></tr>
+  ${body||'<tr><td colspan="5" class="muted">No entries for this account yet.</td></tr>'}</table></div>`;
+}
+function reportTable(title,rows,totalLabel,total){
+  return`<div class="panel"><h2>${title}</h2><table>
+  ${rows.map(([n,v])=>`<tr><td>${esc(n)}</td><td style="text-align:right"><b>${fmt(v)}</b></td></tr>`).join("")
+    ||'<tr><td class="muted">No entries yet — figures are zero.</td><td style="text-align:right"><b>'+fmt(0)+'</b></td></tr>'}
+  <tr><td><b>${totalLabel}</b></td><td style="text-align:right"><b>${fmt(total)}</b></td></tr></table></div>`;
+}
+function accountingReports(){
+  const pl=profitLoss(),bs=balanceSheet(),tb=trialBalance(),cf=cashFlow();
+  const tbRows=tb.rows.filter(x=>x.debit||x.credit);
+  return`
+  <div class="two">
+    ${reportTable("Profit & Loss — Income",pl.income.map(x=>[x.account.name,x.balance]),"Total income",pl.totalIncome)}
+    ${reportTable("Profit & Loss — Expenses",pl.expenses.map(x=>[x.account.name,x.balance]),"Total expenses",pl.totalExpenses)}
+  </div>
+  <div class="panel"><div class="row" style="justify-content:space-between">
+    <h2 style="margin:0">Net profit / (loss)</h2>
+    <b class="big ${pl.net>=0?"up":"down"}" style="margin:0">${fmt(pl.net)}</b></div></div>
+  <div class="two">
+    ${reportTable("Balance Sheet — Assets",bs.assets.map(x=>[x.account.name,x.balance]),"Total assets",bs.totalAssets)}
+    <div class="panel"><h2>Balance Sheet — Liabilities & Equity</h2><table>
+    ${bs.liabilities.map(x=>`<tr><td>${esc(x.account.name)}</td><td style="text-align:right"><b>${fmt(x.balance)}</b></td></tr>`).join("")}
+    ${bs.equity.map(x=>`<tr><td>${esc(x.account.name)}</td><td style="text-align:right"><b>${fmt(x.balance)}</b></td></tr>`).join("")}
+    <tr><td>Retained earnings (net profit)</td><td style="text-align:right"><b>${fmt(bs.retained)}</b></td></tr>
+    <tr><td><b>Total liabilities + equity</b></td><td style="text-align:right"><b>${fmt(bs.totalLiabEquity)}</b></td></tr></table>
+    <p style="margin-top:10px" class="${bs.balanced?"up":"down"}"><b>${bs.balanced?"✓ Balance sheet balances: Assets = Liabilities + Equity":"✕ Balance sheet does not balance"}</b></p></div>
+  </div>
+  <div class="two">
+    <div class="panel"><h2>Trial Balance</h2><table><tr><th>Account</th><th>Debit</th><th>Credit</th></tr>
+    ${tbRows.map(x=>`<tr><td>${esc(x.account.code)} — ${esc(x.account.name)}</td>
+      <td>${x.debit?fmt(x.debit):"—"}</td><td>${x.credit?fmt(x.credit):"—"}</td></tr>`).join("")
+      ||'<tr><td colspan="3" class="muted">No journal entries yet — totals are zero.</td></tr>'}
+    <tr><td><b>Total</b></td><td><b>${fmt(tb.totalDebit)}</b></td><td><b>${fmt(tb.totalCredit)}</b></td></tr></table>
+    <p style="margin-top:10px" class="${tb.balanced?"up":"down"}"><b>${tb.balanced?"✓ Trial balance balanced":"✕ Trial balance does not balance"}</b></p></div>
+    <div class="panel"><h2>Cash Flow (Cash + Bank)</h2><table>
+    <tr><td>Cash in (debits to Cash/Bank)</td><td style="text-align:right" class="up"><b>${fmt(cf.inflow)}</b></td></tr>
+    <tr><td>Cash out (credits from Cash/Bank)</td><td style="text-align:right" class="down"><b>${fmt(cf.outflow)}</b></td></tr>
+    <tr><td><b>Net cash flow</b></td><td style="text-align:right"><b>${fmt(cf.net)}</b></td></tr></table>
+    <p class="muted" style="margin-top:10px">Computed from journal lines only. No entries = honest zeros.</p></div>
+  </div>`;
+}
+
 function viewReports(){
   const byMonth={};db.transactions.forEach(t=>{const k=t.date.slice(0,7);
     byMonth[k]=byMonth[k]||{inc:0,exp:0};byMonth[k][t.type==="income"?"inc":"exp"]+=t.amount});
   const byCat={};db.transactions.filter(t=>t.type==="expense").forEach(t=>byCat[t.cat]=(byCat[t.cat]||0)+t.amount);
   const top=Object.entries(byCat).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  return`<h2 style="margin-bottom:16px">Reports</h2>
+  return`<h2 style="margin-bottom:16px">Reports</h2>${accountingReports()}
   <div class="panel" style="margin-top:0"><div class="row" style="justify-content:space-between">
   <h2 style="margin:0">Monthly summary</h2><button class="btn" onclick="exportCSV()">Export CSV</button></div>
   <table style="margin-top:12px"><tr><th>Month</th><th>Income</th><th>Expenses</th><th>Profit</th></tr>
@@ -460,7 +879,9 @@ function viewPayroll(){const total=sum(db.employees,e=>e.salary);
   <div class="panel"><table><tr><th>Employee</th><th>Salary</th><th>Status</th><th></th></tr>
   ${db.employees.map(e=>`<tr><td>${esc(e.name)}</td><td><b>${fmt(e.salary)}</b></td>
   <td><span class="badge ${e.paid?"paid":"pending"}">${e.paid?"paid":"pending"}</span></td>
-  <td>${e.paid?"":`<button class="btn small" onclick="payEmp('${e.id}')">Mark paid</button>`}</td></tr>`).join("")}
+  <td><div class="row">${e.paid?"":`<button class="btn small" onclick="payEmp('${e.id}')">Mark paid</button>`}
+  <button class="btn ghost small" onclick="editEmp('${e.id}')">Edit</button>
+  <button class="btn ghost small" onclick="delEmp('${e.id}')">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="4" class="muted">No employees yet</td></tr>'}
   </table></div>`}
 async function addEmp(){const n=$("empName").value.trim(),s=parseFloat($("empSalary").value);
   if(!n||!s)return toast("Name and salary needed");
@@ -470,9 +891,19 @@ async function payEmp(id){const e=db.employees.find(x=>x.id===id);
   try{
     if(cloud())await cloudUpdate("payroll",id,{paid:true});
     e.paid=true;
-    await addTxRow({id:uid(),date:today(),desc:"Salary — "+e.name,cat:"Payroll",type:"expense",amount:e.salary,account:db.accounts[0]?db.accounts[0].name:"Cash"});
+    await addTxWithJournal({id:uid(),date:today(),desc:"Salary — "+e.name,cat:"Payroll",type:"expense",amount:e.salary,account:"Cash",accountId:null});
   }catch(err){e.paid=false;if(cloud())cloudUpdate("payroll",id,{paid:false}).catch(()=>{});return fail(err)}
   save();render();toast("Salary paid, expense added")}
+async function editEmp(id){const e=db.employees.find(x=>x.id===id);if(!e)return;
+  const name=prompt("Name — role",e.name);if(name===null||!name.trim())return;
+  const salary=parseFloat(prompt("Monthly salary",e.salary));if(!salary||salary<=0)return toast("Valid salary needed");
+  try{if(cloud())await cloudUpdate("payroll",id,{name:name.trim(),salary});
+    e.name=name.trim();e.salary=salary}catch(err){return fail(err)}
+  save();render();toast("Employee updated")}
+async function delEmp(id){
+  if(!confirm("Delete this employee?"))return;
+  try{if(cloud())await cloudDelete("payroll",id)}catch(e){return fail(e)}
+  db.employees=db.employees.filter(e=>e.id!==id);save();render();toast("Employee deleted")}
 function viewSettings(){return`<h2 style="margin-bottom:16px">Settings</h2>
   <div class="panel" style="margin-top:0"><h2>Currency</h2><div class="row">
   <select id="curSel" onchange="setCurrency(this.value)">
@@ -489,17 +920,22 @@ async function setCurrency(c){const prev=db.currency;db.currency=c;
 async function deleteAllEntries(){
   if(cloud()){
     if(!confirm("Delete ALL your finance entries from the database?"))return;
-    try{for(const t of Object.keys(MAP)){
-      const{error}=await sb.from(t).delete().eq("owner_id",user.id);if(error)throw error}}
+    try{
+      for(const t of ["journal_lines","journal_entries",...Object.keys(MAP)]){
+        const{error}=await sb.from(t).delete().eq("owner_id",user.id);if(error)throw error}}
     catch(e){return fail(e)}
-    db={...emptyDb(),currency:db.currency};render();toast("All entries deleted");return}
-  db={currency:db.currency,accounts:[],transactions:[],invoices:[],bills:[],budgets:[],employees:[]};
+    db={...emptyDb(),currency:db.currency,chartAccounts:db.chartAccounts};render();toast("All entries deleted");return}
+  db={...emptyDb(),currency:db.currency,chartAccounts:db.chartAccounts};
   save();render();toast("Cleared — add your own entries")}
 $("globalSearch").addEventListener("input",e=>{const q=e.target.value.trim();
   if(q){view="transactions";render();$("txSearch").value=q;filterTx()}});
 $("bell").onclick=()=>toast(db.bills.filter(b=>b.status!=="paid").length+" unpaid bills · "+
   db.invoices.filter(i=>i.status==="overdue").length+" overdue invoices");
 save();render();
-if(sb){sb.auth.onAuthStateChange(()=>{refreshAuth()});refreshAuth()}
+if(sb){
+  /* Defer out of the callback: awaiting Supabase calls inside onAuthStateChange can deadlock session restore */
+  sb.auth.onAuthStateChange((event,session)=>{setTimeout(()=>handleSession(session),0)});
+  refreshAuth();
+} else { seedChartIfEmpty().then(()=>render()); }
 </script>
 </body></html>
